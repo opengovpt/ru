@@ -252,10 +252,11 @@ func TestCheckFindsNothingWrongWithAnAnnex(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// An annex that answers yes lists a worker, who need not have attended training: then it lists no training.
 	a := annex()
-	a.Trainings, a.Workers = nil, nil
+	a.Trainings, a.Workers = nil, a.Workers[1:3]
 	if err := a.Check(); err != nil {
-		t.Errorf("an annex that answers yes and lists no one: %v", err)
+		t.Errorf("an annex that answers yes, and no one attended training: %v", err)
 	}
 }
 
@@ -289,12 +290,19 @@ func TestCheckNamesEachField(t *testing.T) {
 		"scheme 1, a wrong check digit":            {func(a *AnexoC) { a.Workers[2].NISS = "12345678903" }, []string{"Workers[2].NISS"}},
 		"scheme 1, a legal person's NISS":          {func(a *AnexoC) { a.Workers[2].NISS = "20000000001" }, []string{"Workers[2].NISS"}},
 		"scheme 1, another number":                 {func(a *AnexoC) { a.Workers[2].NISS = "CGA 000999" }, []string{"Workers[2].NISS"}},
+		"another scheme, a worker's NISS":          {func(a *AnexoC) { a.Workers[3].NISS = "10000000000" }, []string{"Workers[3].Scheme"}},
+		"another scheme, a legal person's NISS":    {func(a *AnexoC) { a.Workers[3].NISS = "20000000001" }, []string{"Workers[3].Scheme"}},
+		"a scheme the table lacks, a NISS":         {func(a *AnexoC) { a.Workers[2].Scheme = "3" }, []string{"Workers[2].Scheme"}},
+		"yes, and no worker":                       {func(a *AnexoC) { a.Trainings, a.Workers = nil, nil }, []string{"Workers"}},
+		"yes, trainings and no worker":             {func(a *AnexoC) { a.Workers = nil }, []string{"Trainings[0]", "Trainings[1]", "Workers"}},
+		"a training no record names":               {func(a *AnexoC) { a.Trainings = append(a.Trainings, a.Trainings[0]) }, []string{"Trainings[2]"}},
+		"the first training, named by no record":   {func(a *AnexoC) { a.Workers[0].Records = a.Workers[0].Records[1:] }, []string{"Trainings[0]"}},
 		"a worker's name of two letters":           {func(a *AnexoC) { a.Workers[2].Name = "Rá" }, []string{"Workers[2].Name"}},
 		"a name of two letters between blanks":     {func(a *AnexoC) { a.Workers[2].Name = "  Rá  " }, []string{"Workers[2].Name"}},
 		"a worker's name of 71":                    {func(a *AnexoC) { a.Workers[2].Name = long }, []string{"Workers[2].Name"}},
 		"a situation twice":                        {func(a *AnexoC) { a.Workers[1].Situation = "01"; a.Workers[1].Records = a.Workers[0].Records }, []string{"Workers[1].Situation"}},
 		"situation 08 beside another":              {func(a *AnexoC) { a.Workers[1].Situation = "08" }, []string{"Workers[1].Situation"}},
-		"a situation that does not go with others": {func(a *AnexoC) { a.Workers[0].Situation, a.Workers[0].Records = "04", nil }, []string{"Workers[0].Situation"}},
+		"a situation that does not go with others": {func(a *AnexoC) { a.Workers[0].Situation, a.Workers[0].Records = "04", nil }, []string{"Trainings[0]", "Workers[0].Situation"}},
 		"attended, and no record":                  {func(a *AnexoC) { a.Workers[3].Records = nil }, []string{"Workers[3].Records"}},
 		"did not attend, and a record":             {func(a *AnexoC) { a.Workers[2].Records = a.Workers[3].Records }, []string{"Workers[2].Records"}},
 		"a record with nothing": {func(a *AnexoC) { a.Workers[0].Records[1] = Record{} },
@@ -321,9 +329,32 @@ func TestCheckTakesTheEdges(t *testing.T) {
 	if err := a.Check(); err != nil {
 		t.Error(err)
 	}
+	// Under another scheme, eleven digits that are no NISS: the first is not 1 or 2, or the last is not the check digit.
+	a.Workers = append(a.Workers, Worker{Scheme: "8", NISS: "31234567894", Name: "Eva Exemplo Teste", Situation: "08"},
+		Worker{Scheme: "2", NISS: "10000000001", Name: "Ivo Exemplo Teste", Situation: "08"})
+	if err := a.Check(); err != nil {
+		t.Error(err)
+	}
 	a.Workers = append(a.Workers, Worker{Scheme: "2", Name: "Sem Número Um", Situation: "08"}, Worker{Scheme: "2", Name: "Sem Número Dois", Situation: "08"})
-	if got := fields(t, a.Check()); !reflect.DeepEqual(got, []string{"Workers[5].NISS", "Workers[6].NISS"}) {
+	if got := fields(t, a.Check()); !reflect.DeepEqual(got, []string{"Workers[7].NISS", "Workers[8].NISS"}) {
 		t.Errorf("two workers without a number: problems %q", got)
+	}
+}
+
+// Three rules are the Relatório Único's test service's: no document states them.
+func TestCheckAppliesTheRulesOfTheTestService(t *testing.T) {
+	a := annex()
+	a.Trainings = append(a.Trainings, a.Trainings[0])
+	a.Workers[3].NISS = "20000000001"
+	want := "Trainings[2]: is named by no record: the Relatório Único takes a training only with a worker who attended it; " +
+		"Workers[3].Scheme: is 2, and the number is a NISS: a Segurança Social number goes under the scheme 1"
+	if err := a.Check(); err == nil || err.Error() != want {
+		t.Errorf("error %v\nwant  %s", err, want)
+	}
+	a.Trainings, a.Workers = nil, nil
+	want = "Workers: is required: an annex that answers yes to question I.1 (HadWorkers) lists one worker or more"
+	if err := a.Check(); err == nil || err.Error() != want {
+		t.Errorf("error %v\nwant  %s", err, want)
 	}
 }
 

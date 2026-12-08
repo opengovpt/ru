@@ -45,9 +45,9 @@ if errors.As(err, &problems) {
   `submitRFC` carries. It checks the annex first, and writes nothing if anything is wrong. `Problems`
   lists every problem at once, each with a field path. `Read` reads a file back, `Write`'s or another
   program's, and `Check` checks an annex without writing it.
-- **Checks.** The limits of the Relatório Único's schemas and the rules of its validation workbook: see
-  [What the checks follow](#what-the-checks-follow). `ValidNISS` checks a Segurança Social number's
-  check digit.
+- **Checks.** The limits of the Relatório Único's schemas, the rules of its validation workbook, and
+  three rules its test service applies: see [What the checks follow](#what-the-checks-follow).
+  `ValidNISS` checks a Segurança Social number's check digit.
 - **Code tables.** Most fields hold a code of a table: the training's area, its modality, the worker's
   pension scheme, and so on. The annex's eleven tables are in the library as lists, `ru.Modalities` and
   the rest. Each is a `[]Code`, and `Find` looks a code up. A code that is not in its table is a
@@ -82,6 +82,19 @@ library refuses another year.
 | II.10 Duração: more than 0, at most 1760 hours | the same |
 | *Campos de resposta obrigatória*: fields 7, 8, 12, 13 and 14 are compulsory under initiative 01 | under initiative 01, none of the five is its table's code for unknown |
 
+Three checks follow the Relatório Único's test service (see
+[What the test service said](#what-the-test-service-said)): two rules that no document states, and one
+the workbook leaves open.
+
+| What the test service answers | What the library checks |
+| --- | --- |
+| *É necessária a inserção de pelo menos um elemento* (the workers) | an annex that answers yes lists one worker or more |
+| *Formação não é utilizada em nenhum registo* | every `Training` is named by a `Record` |
+| *Código do Regime de reforma aplicado inválido face ao NISS indicado* | under a scheme other than 1 the number is no NISS, a worker's or a legal person's: `ValidNISS` is false |
+
+The third is the last part of the workbook's rule II.2.2, which the workbook marks both as an error and
+as a warning, with a message for each. The test service refuses the file.
+
 The schemas' own limits are checked too: lengths, whole numbers, and a code for every field. A test
 validates the files `Write` writes against the official schemas with `xmllint`. The schemas state no
 licence, so they are not in this repository: download them and run
@@ -93,24 +106,62 @@ What is **not** checked, and why:
   annex's file: the Relatório Único keeps them in its Sistema de Unidades Locais, and means to compare
   the name with the one it holds when the file arrives.
 - **II.1, the order number.** The file has none: a worker's place in the list is it.
-- **II.2.2, a number under another scheme that passes the NISS check digit.** The workbook marks this
-  rule as an error and as a warning, with two messages, and does not say which applies when. The library
-  lets it through.
 
-Four things are the library's own reading, where the documents do not say:
+Four things are the library's own reading, where the documents do not say. The test service was asked
+about each:
 
 - A worker in situation 01 has at least one record. The workbook says only that every other situation
-  ends the worker's answer there.
+  ends the worker's answer there. The test service says the same: *Falta registar o trabalhador em pelo
+  menos uma formação*.
 - A record names its training by the training's place in the list, counted from 1. The specification's
-  example has one training, numbered 1.
-- A name or a code holds no control character, a line break among them.
+  example has one training, numbered 1. The test service refuses a record numbered 0, and one numbered 2
+  where the annex lists one training: *Registo pertence a formação não existente*.
+- A name or a code holds no control character, a line break among them. The test service refused a
+  worker's name with a line break in it, under its rule for the name's length. No other field and no
+  other such character was tried.
 - The code for unknown. Under initiatives 02 and 03 the sheet *Campos de resposta obrigatória* lets
   an employer who does not know answer fields 7, 8, 12, 13 and 14 with the code "Sem conhecimento". No
   table has a code of that name. The five tables of those five fields each have one code named
   *Desconhecido* or *Desconhecida*, 999 among the areas and 99 in the other four, and the library takes
   that code to be the one meant. Under initiative 01, where the five fields are compulsory, it refuses
   it: in a record's certificate when the record is at the employer's initiative, and in a training's
-  area, modality, provider and level once any record of that training is.
+  area, modality, provider and level once any record of that training is. The test service does not:
+  a file with the code for unknown in all five fields, under initiative 01, passed its checks.
+
+## What the test service said
+
+On 8 December 2026 files this library wrote were sent to the Relatório Único's **test** service: the
+operation `submitRFC` under `/webservices_RU2025/test/`, for the test entity the specification prints
+and reference year 2025, with made-up workers. There were eighteen submissions, one at a time. Nothing
+was sent to the production service.
+
+The test service checked each file, and answered a rule break with the code 1000 and a message for
+each field. A file its checks found nothing wrong with got the code 99999, *Erro interno.*: the
+plainest file `Write` writes, an annex that answers no, and the plain file again with `force`. So
+**the test service stored no file, and no file of this library has been accepted from end to end.**
+The test entity has no active establishment for 2025 there, and has one for 2024, which may be why.
+Below, "passes" says that the checks found nothing, as with the plain file.
+
+| File | The test service |
+| --- | --- |
+| The plain annex: one training, one worker, one record | passes, then *Erro interno.* |
+| An annex that answers no | passes |
+| Two trainings; a worker in situations 01 and 02, one in 08, one under scheme 2 | passes |
+| Yes, one worker in situation 02, no training | passes |
+| Yes, no worker | refused: *É necessária a inserção de pelo menos um elemento* |
+| A training no record names | refused: *Formação não é utilizada em nenhum registo* |
+| Situation 01, no record | refused: *Falta registar o trabalhador em pelo menos uma formação* |
+| A record numbered 0, or numbered 2 where there is one training | refused: *Registo pertence a formação não existente, deve ser eliminado* |
+| The CAE 62010, of the Rev.3 | refused: *Campo com código não existente na tabela* |
+| The CAE 6210, of four digits | refused: *CAE da SEDE deve ter cinco dígitos* |
+| Scheme 2, a number that is a worker's NISS, or a legal person's | refused: *Código do Regime de reforma aplicado inválido face ao NISS indicado* |
+| Scheme 2, eleven digits that start with 3 and end in the check digit | passes |
+| A worker's name with a line break in it | refused: *Rectifique/complete o nome do trabalhador. (entre 3 a 70 caracteres)* |
+| The code for unknown in fields 7, 8, 12, 13 and 14, under initiative 01 | passes |
+| 1761 hours, a wrong check digit under scheme 1, an area of no table | refused, each with its own message |
+
+Eight of the seventeen files are as `Write` wrote them, before it had the three rules above. The other
+nine are its plain file changed by hand.
 
 ## The code tables
 
@@ -150,6 +201,13 @@ The generator refuses a workbook whose sheets are not these eleven tables, all o
 each code once and with a name. The lists are variables: a program that holds a later edition of a
 table assigns it, as in `ru.Modalities = newer`, before it checks an annex.
 
+On 8 December 2026 the test service's `getCodes` answered, for 2025, the same eleven tables under the
+same names, each with the codes of the workbook. Its `RU_CAE_5DIG` holds 1 025 more: the CAE's levels
+of two, three and four digits, which an annex does not take. Ten names are worded differently there:
+seven in the spelling of before the 1990 agreement (*Acção*, *Directa*, *Fevereiro*), two that say
+more (initiative 02 names its article of the law, certificate 06 says what it does not certify), and
+*Outro tipo de entidades* for provider 09. The lists keep the workbook's names.
+
 Where the documents disagree, the library follows the workbook of codes, which is the tables
 themselves:
 
@@ -166,17 +224,21 @@ themselves:
 
 ## Limits
 
-- No file this library wrote has been submitted to the Relatório Único yet. Whether its service agrees
-  with the library's four readings, and takes table 04 as the CAE Rev.4, is not known until one is.
+- No file this library wrote has been stored by the Relatório Único. Its test service checked them on
+  8 December 2026 and answered each one that passed its checks with an internal error: see
+  [What the test service said](#what-the-test-service-said). The production service has never been
+  sent one, and may check what the test service does not.
+- Of what the library refuses, the test service was asked only about the files of that table. A
+  situation twice, situation 08 beside another, and the lengths of names were not tried.
 - Question I.1 has two wordings: the schema asks whether the employer had workers in service during
-  the year, the validation workbook whether workers attended training. `HadWorkers` is the file's
-  answer under either, and an annex that answers yes may list no training and no worker.
+  the year, the validation workbook whether workers attended training. The test service takes a yes
+  with one worker who attended nothing and no training, and refuses a yes with no worker. `HadWorkers`
+  follows it.
 - Reference year 2025 only. Another year needs that year's schemas, rules and tables.
 - Anexo C only. The Relatório Único has six other annexes.
 - There is no service yet. The Relatório Único offers web services to read an employer's data and
   code tables and to submit an annex; a program for them, as
-  [sigod](https://github.com/opengovpt/sigo) is for SIGO, is the next step. Whether the service
-  `getCodes` names the tables as the file does, and answers the codes of the workbook, is not known.
+  [sigod](https://github.com/opengovpt/sigo) is for SIGO, is the next step.
 
 ## Resumo em português
 
@@ -195,7 +257,12 @@ Biblioteca de código aberto, em Go, para o Anexo C (Relatório Anual da Formaç
 - **O que segue.** Os documentos do ano de referência de 2025: especificações técnicas v1.0, os
   esquemas XSD, o livro *Validações Externas RU2025* e o livro de códigos. Com a iniciativa 01 (do
   empregador), o código "Desconhecido" não é aceite nos campos de resposta obrigatória: é uma leitura
-  da biblioteca. Ainda nenhum ficheiro escrito por esta biblioteca foi submetido ao Relatório Único.
+  da biblioteca.
+- **O serviço de testes.** Em 8 de dezembro de 2026, o serviço de testes do Relatório Único validou
+  ficheiros escritos por esta biblioteca, que passou a aplicar três regras como ele as aplica: um anexo
+  com resposta "Sim" tem pelo menos um trabalhador, cada formação tem pelo menos um registo, e um
+  número que é um NISS só é aceite no regime 1. A todos os ficheiros sem erros o serviço de testes
+  respondeu "Erro interno.", pelo que nenhum ficou entregue. Nada foi enviado ao serviço de produção.
 
 Não usa nada além da biblioteca padrão do Go e não contacta o Relatório Único.
 

@@ -22,11 +22,11 @@ type AnexoC struct {
 	Entity      int64       // ID da Entidade: the number the Sistema de Unidades Locais gave the employer
 	Name        string      // I. Nome ou designação social, up to 70 characters
 	// HadWorkers answers question I.1 (exist_trabalhadores). When it is false the annex ends there: it has no
-	// CAE, no trainings and no workers.
+	// CAE, no trainings and no workers. When it is true the annex lists one worker or more.
 	HadWorkers bool
 	CAE        string     // I.2 Atividade económica principal em 31 de dezembro (TableCAE)
-	Trainings  []Training // II. the training actions, each told once
-	Workers    []Worker   // II. the workers
+	Trainings  []Training // II. the training actions, each told once, and each named by a record
+	Workers    []Worker   // II. the workers: one or more
 }
 
 // Application is the program that made a file (header, aplicacao): its name, its version, and who makes it.
@@ -47,7 +47,7 @@ type Training struct {
 // situations 01, 02 and 03 that applies, and no situation twice; in any other situation, one line only.
 type Worker struct {
 	Scheme    string   // II.2.1 Regime de reforma aplicado (TableSchemes): SchemeNISS is Segurança social
-	NISS      string   // II.2.2 NISS ou equiparado, up to 20 characters; a worker's NISS under SchemeNISS
+	NISS      string   // II.2.2 NISS ou equiparado, up to 20 characters; a worker's NISS under SchemeNISS, no NISS under another
 	Name      string   // II.3 Nome, 3 to 70 characters
 	Situation string   // II.4 Situação face à frequência de formação profissional (TableSituations)
 	Records   []Record // the trainings attended: for SituationAttended, and only for it
@@ -65,7 +65,9 @@ type Record struct {
 // Check reports everything wrong with the annex at once, as Problems, or nil. Each code must be in its table.
 //
 // Each check's comment names its rule: a type of the schemas, or a field of the sheet "Anexo C" of the
-// workbook Validações Externas RU2025, by its part and number.
+// workbook Validações Externas RU2025, by its part and number. Three checks follow the Relatório Único's test
+// service, and their comments give its message: two are rules no document states, and the third is one the
+// workbook marks both as an error and as a warning.
 func (a AnexoC) Check() error {
 	var c checker
 	c.text("Application.Name", a.Application.Name) // minType, as the next two
@@ -94,9 +96,11 @@ func (a AnexoC) Check() error {
 	c.code("CAE", a.CAE, TableCAE, CAE) // I.2
 	// The sheet "Campos de resposta obrigatória": fields 7, 8, 12 and 14 are a training's, and compulsory
 	// once a record of it is at the employer's initiative. employer is the first such record of each.
-	employer := map[int]string{}
+	// named are the trainings a record names.
+	employer, named := map[int]string{}, map[int]bool{}
 	for i, w := range a.Workers {
 		for j, r := range w.Records {
+			named[r.Training] = true
 			if r.Initiative == InitiativeEmployer && employer[r.Training] == "" {
 				employer[r.Training] = fmt.Sprintf("Workers[%d].Records[%d]", i, j)
 			}
@@ -104,6 +108,9 @@ func (a AnexoC) Check() error {
 	}
 	for i, t := range a.Trainings {
 		f, by := fmt.Sprintf("Trainings[%d].", i), employer[i+1]
+		if !named[i+1] { // the test service: "Formação não é utilizada em nenhum registo"
+			c.add(fmt.Sprintf("Trainings[%d]", i), "is named by no record: the Relatório Único takes a training only with a worker who attended it")
+		}
 		c.answer(f+"Area", t.Area, TableAreas, Areas, by)                   // II.7
 		c.answer(f+"Modality", t.Modality, TableModalities, Modalities, by) // II.8
 		if t.Hours < 1 || t.Hours > 1760 {                                  // II.10
@@ -111,6 +118,9 @@ func (a AnexoC) Check() error {
 		}
 		c.answer(f+"Provider", t.Provider, TableProviders, Providers, by) // II.12
 		c.answer(f+"Level", t.Level, TableLevels, Levels, by)             // II.14
+	}
+	if len(a.Workers) == 0 { // the test service: "É necessária a inserção de pelo menos um elemento"
+		c.add("Workers", "is required: an annex that answers yes to question I.1 (HadWorkers) lists one worker or more")
 	}
 	lines := map[string][]int{} // the lines of each worker, by NISS
 	for i, w := range a.Workers {
@@ -120,11 +130,17 @@ func (a AnexoC) Check() error {
 	}
 	for i, w := range a.Workers {
 		f := fmt.Sprintf("Workers[%d].", i)
-		c.code(f+"Scheme", w.Scheme, TableSchemes, Schemes) // II.2.1
+		scheme := c.code(f+"Scheme", w.Scheme, TableSchemes, Schemes) // II.2.1
 		// II.2.2: at most 20 characters (nissWorkerType too); under scheme 1, "o 1º digito da esquerda do NISS
 		// tem de ser 1 e o check-digito ser válido".
 		if c.length(f+"NISS", w.NISS, 1, 20) && w.Scheme == SchemeNISS && !(w.NISS[0] == '1' && ValidNISS(w.NISS)) {
 			c.add(f+"NISS", "is not a worker's NISS, which the scheme %s asks for: eleven digits, the first 1, the last a check digit", SchemeNISS)
+		}
+		// II.2.2, its last part: under another scheme "o NISS não deve validar com check-digito". The test
+		// service refuses a worker's NISS and a legal person's there ("Código do Regime de reforma aplicado
+		// inválido face ao NISS indicado"), and took eleven digits that start with 3 and end in the check digit.
+		if scheme && w.Scheme != SchemeNISS && ValidNISS(w.NISS) {
+			c.add(f+"Scheme", "is %s, and the number is a NISS: a Segurança Social number goes under the scheme %s", w.Scheme, SchemeNISS)
 		}
 		c.length(f+"Name", w.Name, 3, 70) // II.3
 		// II.4: a worker has more than one line only "introduzindo cumulativamente, e sem repetição, os códigos

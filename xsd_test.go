@@ -38,8 +38,8 @@ func TestTheSchemasTakeWhatWriteWrites(t *testing.T) {
 	edges.Trainings[0].Hours, edges.Trainings[1].Hours = 1, 1760
 	edges.Workers[2].Name, edges.Workers[3].NISS, edges.Workers[3].Name = "Rui", strings.Repeat("7", 20), `<"Aspas" & 'plicas'> `
 	nobody := annex()
-	nobody.Trainings, nobody.Workers = nil, nil
-	for name, a := range map[string]AnexoC{"an annex": annex(), "an annex that answers no": none(), "the edges": edges, "yes, and no one listed": nobody} {
+	nobody.Trainings, nobody.Workers = nil, nobody.Workers[1:3]
+	for name, a := range map[string]AnexoC{"an annex": annex(), "an annex that answers no": none(), "the edges": edges, "yes, and no one attended": nobody} {
 		var b bytes.Buffer
 		if err := Write(&b, a); err != nil {
 			t.Fatalf("%s: %v", name, err)

@@ -10,7 +10,8 @@
 // The package follows the Relatório Único's documents for reference year 2025: the technical specification
 // v1.0 of April 2026, the schemas relatorio-rfc 3.2.14 and anexo-rfc 1.2.14, the workbook "Validações Externas
 // RU2025", and the workbook of codes, version 1.2, whose tables are this package's lists, such as Modalities.
-// Each code of an annex must be in its table.
+// Each code of an annex must be in its table. Three checks follow the Relatório Único's test service where
+// the documents do not say: see AnexoC.Check.
 //
 // The package uses only the standard library and never contacts the Relatório Único.
 package ru
@@ -55,7 +56,8 @@ const (
 
 // The codes the Relatório Único's validation rules turn on.
 const (
-	// SchemeNISS is the pension scheme "Segurança social": its number must be a worker's NISS.
+	// SchemeNISS is the pension scheme "Segurança social": its number must be a worker's NISS, and no other
+	// scheme takes a NISS.
 	SchemeNISS = "1"
 	// SituationAttended is the situation "Frequentou formação profissional no ano de referência": the only
 	// one that carries records of training.
