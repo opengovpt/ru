@@ -366,7 +366,7 @@ func TestCheckLooksEachCodeUpInItsTable(t *testing.T) {
 		not   []string // codes the table lacks: the first is one another table has
 	}{
 		"CAE":                               {func(a *AnexoC, c string) { a.CAE = c }, TableCAE, []string{"481", "62010", "6210", "J"}},
-		"Trainings[0].Area":                 {func(a *AnexoC, c string) { a.Trainings[0].Area = c }, TableAreas, []string{"06", "480", "4810"}},
+		"Trainings[0].Area":                 {func(a *AnexoC, c string) { a.Trainings[0].Area = c }, TableAreas, []string{"06", "480", "4810", "99"}},
 		"Trainings[0].Modality":             {func(a *AnexoC, c string) { a.Trainings[0].Modality = c }, TableModalities, []string{"481", "09", "6"}},
 		"Trainings[0].Provider":             {func(a *AnexoC, c string) { a.Trainings[0].Provider = c }, TableProviders, []string{"481", "10", "2"}},
 		"Trainings[0].Level":                {func(a *AnexoC, c string) { a.Trainings[0].Level = c }, TableLevels, []string{"481", "10", "4"}},
@@ -405,69 +405,17 @@ func TestCheckTakesTheListAsItIs(t *testing.T) {
 	}
 }
 
-// Under the employer's initiative a field is compulsory, so its code is not the one for unknown: the four
-// fields of a training once a record of it is the employer's, and the certificate of such a record.
-func TestCheckAsksTheEmployersInitiativeForAnAnswer(t *testing.T) {
-	// Every code for unknown goes under the worker's initiative: training 2 has one record at Maria's
-	// initiative, once Ana's is hers too.
+// The sheet "Campos de resposta obrigatória" makes five fields compulsory under the employer's initiative. The
+// test service takes the code for unknown of each one's table there too, and so does Check.
+func TestCheckTakesTheCodeForUnknownUnderTheEmployersInitiative(t *testing.T) {
 	a := annex()
-	a.Workers[3].Records[0].Initiative = "02"
-	a.Trainings[1] = Training{Area: "999", Modality: "99", Hours: 8, Provider: "99", Level: "99"}
-	a.Workers[0].Records[1].Certificate, a.Workers[3].Records[0].Certificate = "99", "99"
+	a.Trainings[0] = Training{Area: "999", Modality: "99", Hours: 35, Provider: "99", Level: "99"}
+	a.Workers[0].Records[0].Certificate = "99"
+	if got := a.Workers[0].Records[0]; got.Training != 1 || got.Initiative != "01" {
+		t.Fatalf("the annex's first record is %+v: want training 1 at the employer's initiative", got)
+	}
 	if err := a.Check(); err != nil {
-		t.Errorf("unknown under the worker's initiative: %v", err)
-	}
-	a.Workers[0].Records[1].Initiative, a.Workers[3].Records[0].Initiative = "03", "03"
-	if err := a.Check(); err != nil {
-		t.Errorf("unknown under the user company's initiative: %v", err)
-	}
-	// One record of the training at the employer's initiative, the last one, asks for all of it.
-	a.Workers[3].Records[0].Initiative = "01"
-	err := a.Check()
-	want := []string{"Trainings[1].Area", "Trainings[1].Modality", "Trainings[1].Provider", "Trainings[1].Level", "Workers[3].Records[0].Certificate"}
-	if got := fields(t, err); !reflect.DeepEqual(got, want) {
-		t.Errorf("unknown under the employer's initiative: problems %q, want %q", got, want)
-	}
-	for _, want := range []string{
-		"Trainings[1].Area: is 999, the code for unknown: Workers[3].Records[0] is at the employer's initiative (01), which asks for an answer",
-		"Trainings[1].Level: is 99, the code for unknown: Workers[3].Records[0] is at the employer's initiative (01), which asks for an answer",
-		"Workers[3].Records[0].Certificate: is 99, the code for unknown: the record is at the employer's initiative (01), which asks for an answer",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %v\nlacks %q", err, want)
-		}
-	}
-	// Each field alone, in the training Maria attended at the employer's initiative.
-	for field, set := range map[string]func(a *AnexoC){
-		"Trainings[0].Area":                 func(a *AnexoC) { a.Trainings[0].Area = "999" },
-		"Trainings[0].Modality":             func(a *AnexoC) { a.Trainings[0].Modality = "99" },
-		"Trainings[0].Provider":             func(a *AnexoC) { a.Trainings[0].Provider = "99" },
-		"Trainings[0].Level":                func(a *AnexoC) { a.Trainings[0].Level = "99" },
-		"Workers[0].Records[0].Certificate": func(a *AnexoC) { a.Workers[0].Records[0].Certificate = "99" },
-	} {
-		a := annex()
-		set(&a)
-		if got := fields(t, a.Check()); !reflect.DeepEqual(got, []string{field}) {
-			t.Errorf("%s unknown: problems %q", field, got)
-		}
-	}
-	// The other training's unknown is no one's problem: a training is asked by its own records.
-	a = annex()
-	a.Workers[3].Records[0].Training, a.Trainings[1].Level = 1, "99"
-	if err := a.Check(); err != nil {
-		t.Errorf("unknown in a training no one attended at the employer's initiative: %v", err)
-	}
-	// Two records of a training at the employer's initiative: the first is the one named.
-	a = annex()
-	a.Workers[0].Records[1].Initiative, a.Trainings[1].Provider = "01", "99"
-	if err := a.Check(); err == nil || !strings.HasPrefix(err.Error(), "Trainings[1].Provider: is 99, the code for unknown: Workers[0].Records[1] is") {
-		t.Errorf("two records at the employer's initiative: %v", err)
-	}
-	// A code that is another table's unknown is a code like any other: 99 is no area.
-	a = annex()
-	a.Trainings[0].Area = "99"
-	if err := a.Check(); err == nil || err.Error() != "Trainings[0].Area: is not in the table RU_AREAFORM" {
-		t.Errorf("99 as an area: %v", err)
+		t.Errorf("the code for unknown under the employer's initiative: %v", err)
 	}
 }
 
@@ -477,9 +425,8 @@ func TestWriteWritesNothingWhenSomethingIsWrong(t *testing.T) {
 		change func(a *AnexoC)
 		want   []string
 	}{
-		"a wrong check digit":         {func(a *AnexoC) { a.Workers[2].NISS = "12345678903" }, []string{"Workers[2].NISS"}},
-		"a code its table lacks":      {func(a *AnexoC) { a.Trainings[1].Modality = "10" }, []string{"Trainings[1].Modality"}},
-		"unknown, for the employer's": {func(a *AnexoC) { a.Trainings[0].Level = "99" }, []string{"Trainings[0].Level"}},
+		"a wrong check digit":    {func(a *AnexoC) { a.Workers[2].NISS = "12345678903" }, []string{"Workers[2].NISS"}},
+		"a code its table lacks": {func(a *AnexoC) { a.Trainings[1].Modality = "10" }, []string{"Trainings[1].Modality"}},
 	} {
 		a := annex()
 		tc.change(&a)

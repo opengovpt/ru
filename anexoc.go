@@ -33,8 +33,7 @@ type AnexoC struct {
 // Every file says all three.
 type Application struct{ Name, Version, Company string }
 
-// Training is a training action (formação): what is the same for every worker who attended it. Once a worker
-// attended it at the employer's initiative, none of its codes is the one for unknown.
+// Training is a training action (formação): what is the same for every worker who attended it.
 type Training struct {
 	Area     string // II.7 Área de educação/formação da ação, a code of TableAreas
 	Modality string // II.8 Modalidade da formação (TableModalities)
@@ -94,30 +93,28 @@ func (a AnexoC) Check() error {
 		return c.err()
 	}
 	c.code("CAE", a.CAE, TableCAE, CAE) // I.2
-	// The sheet "Campos de resposta obrigatória": fields 7, 8, 12 and 14 are a training's, and compulsory
-	// once a record of it is at the employer's initiative. employer is the first such record of each.
 	// named are the trainings a record names.
-	employer, named := map[int]string{}, map[int]bool{}
-	for i, w := range a.Workers {
-		for j, r := range w.Records {
+	named := map[int]bool{}
+	for _, w := range a.Workers {
+		for _, r := range w.Records {
 			named[r.Training] = true
-			if r.Initiative == InitiativeEmployer && employer[r.Training] == "" {
-				employer[r.Training] = fmt.Sprintf("Workers[%d].Records[%d]", i, j)
-			}
 		}
 	}
+	// The sheet "Campos de resposta obrigatória" makes fields 7, 8, 12, 13 and 14 compulsory under initiative
+	// 01. The schemas ask for a code in each under any initiative, and the test service takes the code for
+	// unknown of each one's table under initiative 01 too: a code of the table is all that is checked.
 	for i, t := range a.Trainings {
-		f, by := fmt.Sprintf("Trainings[%d].", i), employer[i+1]
+		f := fmt.Sprintf("Trainings[%d].", i)
 		if !named[i+1] { // the test service: "Formação não é utilizada em nenhum registo"
 			c.add(fmt.Sprintf("Trainings[%d]", i), "is named by no record: the Relatório Único takes a training only with a worker who attended it")
 		}
-		c.answer(f+"Area", t.Area, TableAreas, Areas, by)                   // II.7
-		c.answer(f+"Modality", t.Modality, TableModalities, Modalities, by) // II.8
-		if t.Hours < 1 || t.Hours > 1760 {                                  // II.10
+		c.code(f+"Area", t.Area, TableAreas, Areas)                   // II.7
+		c.code(f+"Modality", t.Modality, TableModalities, Modalities) // II.8
+		if t.Hours < 1 || t.Hours > 1760 {                            // II.10
 			c.add(f+"Hours", "is %d: an action lasts 1 to 1760 hours", t.Hours)
 		}
-		c.answer(f+"Provider", t.Provider, TableProviders, Providers, by) // II.12
-		c.answer(f+"Level", t.Level, TableLevels, Levels, by)             // II.14
+		c.code(f+"Provider", t.Provider, TableProviders, Providers) // II.12
+		c.code(f+"Level", t.Level, TableLevels, Levels)             // II.14
 	}
 	if len(a.Workers) == 0 { // the test service: "É necessária a inserção de pelo menos um elemento"
 		c.add("Workers", "is required: an annex that answers yes to question I.1 (HadWorkers) lists one worker or more")
@@ -166,15 +163,10 @@ func (a AnexoC) Check() error {
 			if r.Training < 1 || r.Training > len(a.Trainings) {
 				c.add(g+"Training", "is %d, and the annex lists %d: trainings are counted from 1", r.Training, len(a.Trainings))
 			}
-			c.code(g+"Initiative", r.Initiative, TableInitiatives, Initiatives) // II.9
-			c.code(g+"Schedule", r.Schedule, TableSchedules, Schedules)         // II.11
-			// Field 13 is the record's own, and compulsory when its initiative is the employer's.
-			by := ""
-			if r.Initiative == InitiativeEmployer {
-				by = "the record"
-			}
-			c.answer(g+"Certificate", r.Certificate, TableCertificates, Certificates, by) // II.13
-			if len(r.Periods) == 0 {                                                      // II.6: "uma ou mais opções"
+			c.code(g+"Initiative", r.Initiative, TableInitiatives, Initiatives)     // II.9
+			c.code(g+"Schedule", r.Schedule, TableSchedules, Schedules)             // II.11
+			c.code(g+"Certificate", r.Certificate, TableCertificates, Certificates) // II.13
+			if len(r.Periods) == 0 {                                                // II.6: "uma ou mais opções"
 				c.add(g+"Periods", "is required: one or more")
 			}
 			for k, p := range r.Periods {

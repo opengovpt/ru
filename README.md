@@ -21,7 +21,7 @@ annex := ru.AnexoC{
 	Application: ru.Application{Name: "folha-exemplo", Version: "1.0", Company: "Exemplo, Lda."},
 	Year: 2025, Entity: 100001, Name: "Exemplo, Lda.", HadWorkers: true,
 	CAE:       "62010", // of the CAE Rev.3: the Rev.4 calls it 62100
-	Trainings: []ru.Training{{Area: "481", Modality: "08", Hours: 2000, Provider: "07", Level: "99"}},
+	Trainings: []ru.Training{{Area: "481", Modality: "08", Hours: 2000, Provider: "07", Level: "04"}},
 	Workers: []ru.Worker{{Scheme: "1", NISS: "11234567893", Name: "Ana Exemplo Teste", Situation: "01",
 		Records: []ru.Record{{Training: 1, Initiative: "01", Schedule: "01", Certificate: "03"}}}},
 }
@@ -34,7 +34,6 @@ if errors.As(err, &problems) {
 }
 // CAE is not in the table RU_CAE_5DIG
 // Trainings[0].Hours is 2000: an action lasts 1 to 1760 hours
-// Trainings[0].Level is 99, the code for unknown: Workers[0].Records[0] is at the employer's initiative (01), which asks for an answer
 // Workers[0].NISS is not a worker's NISS, which the scheme 1 asks for: eleven digits, the first 1, the last a check digit
 // Workers[0].Records[0].Periods is required: one or more
 ```
@@ -80,7 +79,6 @@ library refuses another year.
 | II.6: one or more periods | one or more, each in `Periods` |
 | II.7 to II.9, II.11 to II.14: an option chosen | each in its table |
 | II.10 Duração: more than 0, at most 1760 hours | the same |
-| *Campos de resposta obrigatória*: fields 7, 8, 12, 13 and 14 are compulsory under initiative 01 | under initiative 01, none of the five is its table's code for unknown |
 
 Three checks follow the Relatório Único's test service (see
 [What the test service said](#what-the-test-service-said)): two rules that no document states, and one
@@ -106,8 +104,14 @@ What is **not** checked, and why:
   annex's file: the Relatório Único keeps them in its Sistema de Unidades Locais, and means to compare
   the name with the one it holds when the file arrives.
 - **II.1, the order number.** The file has none: a worker's place in the list is it.
+- **The sheet *Campos de resposta obrigatória*.** It makes fields 7, 8, 12, 13 and 14 compulsory under
+  initiative 01, and under initiatives 02 and 03 lets an employer who does not know answer them with
+  the code "Sem conhecimento". No table has a code of that name: the five tables of those fields each
+  have one named *Desconhecido* or *Desconhecida*, 999 among the areas and 99 in the other four. The
+  schemas ask for a code in each field under any initiative, and the test service takes the code for
+  unknown under initiative 01 too. So the library asks for a code of the table, and no more.
 
-Four things are the library's own reading, where the documents do not say. The test service was asked
+Three things are the library's own reading, where the documents do not say. The test service was asked
 about each:
 
 - A worker in situation 01 has at least one record. The workbook says only that every other situation
@@ -119,14 +123,6 @@ about each:
 - A name or a code holds no control character, a line break among them. The test service refused a
   worker's name with a line break in it, under its rule for the name's length. No other field and no
   other such character was tried.
-- The code for unknown. Under initiatives 02 and 03 the sheet *Campos de resposta obrigatória* lets
-  an employer who does not know answer fields 7, 8, 12, 13 and 14 with the code "Sem conhecimento". No
-  table has a code of that name. The five tables of those five fields each have one code named
-  *Desconhecido* or *Desconhecida*, 999 among the areas and 99 in the other four, and the library takes
-  that code to be the one meant. Under initiative 01, where the five fields are compulsory, it refuses
-  it: in a record's certificate when the record is at the employer's initiative, and in a training's
-  area, modality, provider and level once any record of that training is. The test service does not:
-  a file with the code for unknown in all five fields, under initiative 01, passed its checks.
 
 ## What the test service said
 
@@ -255,9 +251,7 @@ Biblioteca de código aberto, em Go, para o Anexo C (Relatório Anual da Formaç
   e as restantes, geradas a partir do livro de códigos que o Relatório Único publica (*Outras tabelas
   2025*, versão 1.2). Um código que não esteja na sua tabela é um erro. A tabela 04 é a CAE Rev.4.
 - **O que segue.** Os documentos do ano de referência de 2025: especificações técnicas v1.0, os
-  esquemas XSD, o livro *Validações Externas RU2025* e o livro de códigos. Com a iniciativa 01 (do
-  empregador), o código "Desconhecido" não é aceite nos campos de resposta obrigatória: é uma leitura
-  da biblioteca.
+  esquemas XSD, o livro *Validações Externas RU2025* e o livro de códigos.
 - **O serviço de testes.** Em 8 de dezembro de 2026, o serviço de testes do Relatório Único validou
   ficheiros escritos por esta biblioteca, que passou a aplicar três regras como ele as aplica: um anexo
   com resposta "Sim" tem pelo menos um trabalhador, cada formação tem pelo menos um registo, e um

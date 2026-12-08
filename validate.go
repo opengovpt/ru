@@ -93,12 +93,3 @@ func (c *checker) code(field, v, table string, list []Code) bool {
 	}
 	return true
 }
-
-// answer checks a code of a table that has a code for unknown. The sheet "Campos de resposta obrigatória"
-// makes the field compulsory under initiative 01, and under the others lets an employer who does not know
-// answer with that code. by names what is at the employer's initiative, and is empty when nothing is.
-func (c *checker) answer(field, v, table string, list []Code, by string) {
-	if c.code(field, v, table, list) && by != "" && v == unknown[table] {
-		c.add(field, "is %s, the code for unknown: %s is at the employer's initiative (%s), which asks for an answer", v, by, InitiativeEmployer)
-	}
-}

@@ -26,22 +26,9 @@ func TestTheListsHoldTheCodesTheChecksName(t *testing.T) {
 		{Situations, "02", "Recebeu compensação monetária ou crédito de horas em substituição da frequência de formação"},
 		{Situations, "03", "Em substituição da frequência a formação profissional usou as horas respetivas"},
 		{Situations, "08", "Outra situação"},
-		{Initiatives, InitiativeEmployer, "Da responsabilidade do empregador"},
 	} {
 		if c, ok := Find(tc.list, tc.code); !ok || !strings.HasPrefix(c.Name, tc.name) {
 			t.Errorf("the code %s is %q, want %q", tc.code, c.Name, tc.name)
-		}
-	}
-	// The code for unknown: each table that has one has it where the checks look, and no other table has one.
-	for table, list := range lists {
-		got := ""
-		for _, c := range list {
-			if strings.HasPrefix(c.Name, "Desconhecid") {
-				got += c.Code + " "
-			}
-		}
-		if want := unknown[table]; strings.TrimSpace(got) != want {
-			t.Errorf("%s: the codes for unknown are %q, and the checks take %q", table, got, want)
 		}
 	}
 	// The file names its table of activities for its five digits.

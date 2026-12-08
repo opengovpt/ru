@@ -62,12 +62,4 @@ const (
 	// SituationAttended is the situation "Frequentou formação profissional no ano de referência": the only
 	// one that carries records of training.
 	SituationAttended = "01"
-	// InitiativeEmployer is the initiative "Da responsabilidade do empregador": what a worker attended under
-	// it has an answer in every field, and none of them is its table's code for unknown.
-	InitiativeEmployer = "01"
 )
-
-// unknown is the code named "Desconhecido" or "Desconhecida" of each table that has one: the answer of an
-// employer who does not know. The five tables are those of the five fields that the sheet "Campos de resposta
-// obrigatória" leaves optional under the initiatives 02 and 03.
-var unknown = map[string]string{TableAreas: "999", TableModalities: "99", TableProviders: "99", TableCertificates: "99", TableLevels: "99"}
