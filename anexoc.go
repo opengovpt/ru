@@ -24,7 +24,7 @@ type AnexoC struct {
 	// HadWorkers answers question I.1 (exist_trabalhadores). When it is false the annex ends there: it has no
 	// CAE, no trainings and no workers.
 	HadWorkers bool
-	CAE        string     // I.2 Atividade económica principal em 31 de dezembro: five digits, of TableCAE
+	CAE        string     // I.2 Atividade económica principal em 31 de dezembro (TableCAE)
 	Trainings  []Training // II. the training actions, each told once
 	Workers    []Worker   // II. the workers
 }
@@ -33,7 +33,8 @@ type AnexoC struct {
 // Every file says all three.
 type Application struct{ Name, Version, Company string }
 
-// Training is a training action (formação): what is the same for every worker who attended it.
+// Training is a training action (formação): what is the same for every worker who attended it. Once a worker
+// attended it at the employer's initiative, none of its codes is the one for unknown.
 type Training struct {
 	Area     string // II.7 Área de educação/formação da ação, a code of TableAreas
 	Modality string // II.8 Modalidade da formação (TableModalities)
@@ -45,7 +46,7 @@ type Training struct {
 // Worker is a line of II. Trabalhadores: a worker in one situation. A worker has a line for each of the
 // situations 01, 02 and 03 that applies, and no situation twice; in any other situation, one line only.
 type Worker struct {
-	Scheme    string   // II.2.1 Regime de reforma aplicado (TableSchemes)
+	Scheme    string   // II.2.1 Regime de reforma aplicado (TableSchemes): SchemeNISS is Segurança social
 	NISS      string   // II.2.2 NISS ou equiparado, up to 20 characters; a worker's NISS under SchemeNISS
 	Name      string   // II.3 Nome, 3 to 70 characters
 	Situation string   // II.4 Situação face à frequência de formação profissional (TableSituations)
@@ -61,13 +62,12 @@ type Record struct {
 	Periods     []string // II.6 Período de referência da formação (TablePeriods): one or more
 }
 
-// Check reports everything wrong with the annex at once, as Problems, or nil. With tables, each code must be
-// in its table; with none, a code only has to be there.
+// Check reports everything wrong with the annex at once, as Problems, or nil. Each code must be in its table.
 //
 // Each check's comment names its rule: a type of the schemas, or a field of the sheet "Anexo C" of the
 // workbook Validações Externas RU2025, by its part and number.
-func (a AnexoC) Check(tables Tables) error {
-	c := checker{tables: tables}
+func (a AnexoC) Check() error {
+	var c checker
 	c.text("Application.Name", a.Application.Name) // minType, as the next two
 	c.text("Application.Version", a.Application.Version)
 	c.text("Application.Company", a.Application.Company)
@@ -91,19 +91,26 @@ func (a AnexoC) Check(tables Tables) error {
 		}
 		return c.err()
 	}
-	// I.2: Tabela 04, whose name in the file says five digits.
-	if c.code("CAE", a.CAE, TableCAE) && (len(a.CAE) != 5 || strings.Trim(a.CAE, "0123456789") != "") {
-		c.add("CAE", "is not a CAE code of five digits")
+	c.code("CAE", a.CAE, TableCAE, CAE) // I.2
+	// The sheet "Campos de resposta obrigatória": fields 7, 8, 12 and 14 are a training's, and compulsory
+	// once a record of it is at the employer's initiative. employer is the first such record of each.
+	employer := map[int]string{}
+	for i, w := range a.Workers {
+		for j, r := range w.Records {
+			if r.Initiative == InitiativeEmployer && employer[r.Training] == "" {
+				employer[r.Training] = fmt.Sprintf("Workers[%d].Records[%d]", i, j)
+			}
+		}
 	}
 	for i, t := range a.Trainings {
-		f := fmt.Sprintf("Trainings[%d].", i)
-		c.code(f+"Area", t.Area, TableAreas)              // II.7
-		c.code(f+"Modality", t.Modality, TableModalities) // II.8
-		if t.Hours < 1 || t.Hours > 1760 {                // II.10
+		f, by := fmt.Sprintf("Trainings[%d].", i), employer[i+1]
+		c.answer(f+"Area", t.Area, TableAreas, Areas, by)                   // II.7
+		c.answer(f+"Modality", t.Modality, TableModalities, Modalities, by) // II.8
+		if t.Hours < 1 || t.Hours > 1760 {                                  // II.10
 			c.add(f+"Hours", "is %d: an action lasts 1 to 1760 hours", t.Hours)
 		}
-		c.code(f+"Provider", t.Provider, TableProviders) // II.12
-		c.code(f+"Level", t.Level, TableLevels)          // II.14
+		c.answer(f+"Provider", t.Provider, TableProviders, Providers, by) // II.12
+		c.answer(f+"Level", t.Level, TableLevels, Levels, by)             // II.14
 	}
 	lines := map[string][]int{} // the lines of each worker, by NISS
 	for i, w := range a.Workers {
@@ -113,7 +120,7 @@ func (a AnexoC) Check(tables Tables) error {
 	}
 	for i, w := range a.Workers {
 		f := fmt.Sprintf("Workers[%d].", i)
-		c.code(f+"Scheme", w.Scheme, TableSchemes) // II.2.1
+		c.code(f+"Scheme", w.Scheme, TableSchemes, Schemes) // II.2.1
 		// II.2.2: at most 20 characters (nissWorkerType too); under scheme 1, "o 1º digito da esquerda do NISS
 		// tem de ser 1 e o check-digito ser válido".
 		if c.length(f+"NISS", w.NISS, 1, 20) && w.Scheme == SchemeNISS && !(w.NISS[0] == '1' && ValidNISS(w.NISS)) {
@@ -122,7 +129,7 @@ func (a AnexoC) Check(tables Tables) error {
 		c.length(f+"Name", w.Name, 3, 70) // II.3
 		// II.4: a worker has more than one line only "introduzindo cumulativamente, e sem repetição, os códigos
 		// 01, 02 e/ou 03"; 08, as any other code, stands alone.
-		if c.code(f+"Situation", w.Situation, TableSituations) && len(lines[w.NISS]) > 1 {
+		if c.code(f+"Situation", w.Situation, TableSituations, Situations) && len(lines[w.NISS]) > 1 {
 			switch first := sameSituation(a.Workers, lines[w.NISS], w.Situation); {
 			case w.Situation != "01" && w.Situation != "02" && w.Situation != "03":
 				c.add(f+"Situation", "is %s, and the worker has %d lines: only the situations 01, 02 and 03 go together", w.Situation, len(lines[w.NISS]))
@@ -143,14 +150,19 @@ func (a AnexoC) Check(tables Tables) error {
 			if r.Training < 1 || r.Training > len(a.Trainings) {
 				c.add(g+"Training", "is %d, and the annex lists %d: trainings are counted from 1", r.Training, len(a.Trainings))
 			}
-			c.code(g+"Initiative", r.Initiative, TableInitiatives)    // II.9
-			c.code(g+"Schedule", r.Schedule, TableSchedules)          // II.11
-			c.code(g+"Certificate", r.Certificate, TableCertificates) // II.13
-			if len(r.Periods) == 0 {                                  // II.6: "uma ou mais opções"
+			c.code(g+"Initiative", r.Initiative, TableInitiatives, Initiatives) // II.9
+			c.code(g+"Schedule", r.Schedule, TableSchedules, Schedules)         // II.11
+			// Field 13 is the record's own, and compulsory when its initiative is the employer's.
+			by := ""
+			if r.Initiative == InitiativeEmployer {
+				by = "the record"
+			}
+			c.answer(g+"Certificate", r.Certificate, TableCertificates, Certificates, by) // II.13
+			if len(r.Periods) == 0 {                                                      // II.6: "uma ou mais opções"
 				c.add(g+"Periods", "is required: one or more")
 			}
 			for k, p := range r.Periods {
-				c.code(fmt.Sprintf("%sPeriods[%d]", g, k), p, TablePeriods)
+				c.code(fmt.Sprintf("%sPeriods[%d]", g, k), p, TablePeriods, Periods)
 			}
 		}
 	}
@@ -169,8 +181,8 @@ func sameSituation(workers []Worker, lines []int, situation string) int {
 
 // Write writes the annex as the file the Relatório Único takes, once Check finds nothing wrong with it. When
 // Check does, Write returns its Problems and writes nothing.
-func Write(w io.Writer, a AnexoC, tables Tables) error {
-	if err := a.Check(tables); err != nil {
+func Write(w io.Writer, a AnexoC) error {
+	if err := a.Check(); err != nil {
 		return err
 	}
 	var d doc

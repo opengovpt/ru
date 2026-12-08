@@ -41,7 +41,7 @@ func TestTheSchemasTakeWhatWriteWrites(t *testing.T) {
 	nobody.Trainings, nobody.Workers = nil, nil
 	for name, a := range map[string]AnexoC{"an annex": annex(), "an annex that answers no": none(), "the edges": edges, "yes, and no one listed": nobody} {
 		var b bytes.Buffer
-		if err := Write(&b, a, nil); err != nil {
+		if err := Write(&b, a); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if ok, out := valid(b.String()); !ok {

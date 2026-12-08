@@ -7,11 +7,10 @@
 // something is wrong: its error is then Problems, naming each field, such as "Workers[2].NISS". Read reads a
 // file back.
 //
-// The package follows the dossier of reference year 2025: the technical specification v1.0 of April 2026,
-// the schemas relatorio-rfc 3.2.14 and anexo-rfc 1.2.14, and the workbook "Validações Externas RU2025". The
-// dossier names the code tables and does not hold their codes: the Relatório Único serves them, year by
-// year, through its service getCodes. A caller that has them passes them as Tables, and each code is then
-// checked against its table.
+// The package follows the Relatório Único's documents for reference year 2025: the technical specification
+// v1.0 of April 2026, the schemas relatorio-rfc 3.2.14 and anexo-rfc 1.2.14, the workbook "Validações Externas
+// RU2025", and the workbook of codes, version 1.2, whose tables are this package's lists, such as Modalities.
+// Each code of an annex must be in its table.
 //
 // The package uses only the standard library and never contacts the Relatório Único.
 package ru
@@ -36,31 +35,37 @@ func Find(list []Code, code string) (Code, bool) {
 	return Code{}, false
 }
 
-// Tables are a year's code tables, each under the name the file gives it (its attribute tbl), such as
-// TableModalities. A table that is absent or empty checks nothing.
-type Tables map[string][]Code
-
-// The tables an Anexo C takes its codes from, by the name the file gives each. The numbers are those of the
-// Relatório Único's own list of tables.
+// The tables an Anexo C takes its codes from, by the name the file gives each (its attribute tbl). Each one's
+// codes are a list of this package, and a field's code must be in its list. The lists are those of the
+// workbook of codes for ReferenceYear; a program that holds a later edition of a table assigns it to its
+// list before it checks an annex.
 const (
-	TableCAE          = "RU_CAE_5DIG" // Tabela 04, Classificação Portuguesa das Actividades Económicas (CAE)
-	TableSchemes      = "RU_REREAP"   // Tabela 11, Regime de reforma aplicado
-	TableSituations   = "RU_SITFREQ"  // Tabela 28, Situação face à frequência de formação profissional
-	TablePeriods      = "RU_PEDREF"   // Tabela 29, Período de referência da formação
-	TableAreas        = "RU_AREAFORM" // Tabela 30, Área de educação/formação da ação
-	TableModalities   = "RU_MODAL"    // Tabela 31, Modalidade da formação
-	TableInitiatives  = "RU_INICIAT"  // Tabela 32, Iniciativa da formação
-	TableSchedules    = "RU_HORFORM"  // Tabela 33, Horário da formação
-	TableProviders    = "RU_ENTFORM"  // Tabela 34, Entidade formadora
-	TableCertificates = "RU_DIPLOM"   // Tabela 35, Tipo de certificado/diploma
-	TableLevels       = "RU_QUALIF"   // Tabela 36, Nível de qualificação da formação
+	TableCAE          = "RU_CAE_5DIG" // Tabela 04, the list CAE
+	TableSchemes      = "RU_REREAP"   // Tabela 11, Schemes
+	TableSituations   = "RU_SITFREQ"  // Tabela 28, Situations
+	TablePeriods      = "RU_PEDREF"   // Tabela 29, Periods
+	TableAreas        = "RU_AREAFORM" // Tabela 30, Areas
+	TableModalities   = "RU_MODAL"    // Tabela 31, Modalities
+	TableInitiatives  = "RU_INICIAT"  // Tabela 32, Initiatives
+	TableSchedules    = "RU_HORFORM"  // Tabela 33, Schedules
+	TableProviders    = "RU_ENTFORM"  // Tabela 34, Providers
+	TableCertificates = "RU_DIPLOM"   // Tabela 35, Certificates
+	TableLevels       = "RU_QUALIF"   // Tabela 36, Levels
 )
 
-// The two codes the Relatório Único's validation rules name.
+// The codes the Relatório Único's validation rules turn on.
 const (
-	// SchemeNISS is the pension scheme (Regime de reforma aplicado) whose number must be a worker's NISS.
+	// SchemeNISS is the pension scheme "Segurança social": its number must be a worker's NISS.
 	SchemeNISS = "1"
 	// SituationAttended is the situation "Frequentou formação profissional no ano de referência": the only
 	// one that carries records of training.
 	SituationAttended = "01"
+	// InitiativeEmployer is the initiative "Da responsabilidade do empregador": what a worker attended under
+	// it has an answer in every field, and none of them is its table's code for unknown.
+	InitiativeEmployer = "01"
 )
+
+// unknown is the code named "Desconhecido" or "Desconhecida" of each table that has one: the answer of an
+// employer who does not know. The five tables are those of the five fields that the sheet "Campos de resposta
+// obrigatória" leaves optional under the initiatives 02 and 03.
+var unknown = map[string]string{TableAreas: "999", TableModalities: "99", TableProviders: "99", TableCertificates: "99", TableLevels: "99"}
