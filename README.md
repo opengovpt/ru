@@ -232,9 +232,28 @@ themselves:
   follows it.
 - Reference year 2025 only. Another year needs that year's schemas, rules and tables.
 - Anexo C only. The Relatório Único has six other annexes.
-- There is no service yet. The Relatório Único offers web services to read an employer's data and
-  code tables and to submit an annex; a program for them, as
-  [sigod](https://github.com/opengovpt/sigo) is for SIGO, is the next step.
+- `rud` runs locally (OpenAPI, MCP and CLI validation/summary/build for Anexo C). Submitting directly
+  to the Relatório Único's SOAP web services (`submitRFC`, `getCodes`, `getRUData`) is not wired yet.
+
+## `rud` (HTTP API, OpenAPI, MCP and CLI)
+
+`rud` (`github.com/opengovpt/ru/rud`) wraps the library as a local HTTP API (OpenAPI 3.1 / 3.0.3), an
+MCP server (`/mcp` and stdio `rud mcp`), and a terminal validator (`rud check`):
+
+```sh
+# Validate and summarize an existing Anexo C XML file
+go run ./rud check anexo-c.xml
+
+# Serve HTTP API (OpenAPI) + MCP locally
+export RUD_TOKEN=$(openssl rand -hex 24)
+go run ./rud serve --addr 127.0.0.1:8080
+
+# Print OpenAPI 3.1 (or add --3.0 for OpenAPI 3.0.3)
+go run ./rud openapi
+
+# Relay MCP over stdin/stdout for AI clients
+RUD_TOKEN=... go run ./rud mcp --url http://127.0.0.1:8080/mcp
+```
 
 ## Resumo em português
 
