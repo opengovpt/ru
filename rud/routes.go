@@ -76,31 +76,83 @@ type AnexoCDTO struct {
 }
 
 type ProblemDTO struct {
-	Field   string `json:"field"`
+	Field   string `json:"field" doc:"JSON property path of the invalid field (e.g. workers[0].niss)."`
 	Message string `json:"message"`
 }
 
 type AreaHours struct {
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	Actions   int    `json:"actions"`
-	Attendees int    `json:"attendees"`
-	Hours     int    `json:"hours"`
+	Code              string `json:"code"`
+	Name              string `json:"name"`
+	Actions           int    `json:"actions" doc:"Number of distinct training actions in this CNAEF area."`
+	ActionHours       int    `json:"actionHours" doc:"Sum of training action durations (hours) in this area."`
+	AttendanceRecords int    `json:"attendanceRecords" doc:"Number of worker attendance records referencing actions in this area."`
+	DistinctWorkers   int    `json:"distinctWorkers" doc:"Number of distinct workers (by normalized non-empty NISS) attending actions in this area."`
+	ParticipantHours  int    `json:"participantHours" doc:"Sum of trainee-hours (action duration summed across each attendance record) in this area."`
 }
 
 type AnexoCSummary struct {
-	Year               int            `json:"year"`
-	Entity             int64          `json:"entity"`
-	Name               string         `json:"name"`
-	HadWorkers         bool           `json:"hadWorkers"`
-	CAE                string         `json:"cae,omitempty"`
-	TrainingActions    int            `json:"trainingActions"`
-	WorkerRows         int            `json:"workerRows"`
-	DistinctWorkers    int            `json:"distinctWorkers"`
-	AttendanceRecords  int            `json:"attendanceRecords"`
-	TotalTrainingHours int            `json:"totalTrainingHours"`
-	BySituation        map[string]int `json:"bySituation"`
-	ByArea             []AreaHours    `json:"byArea"`
+	Valid                 bool           `json:"valid" doc:"Whether the parsed Anexo C passes ru.AnexoC.Check()."`
+	Year                  int            `json:"year"`
+	Entity                int64          `json:"entity"`
+	Name                  string         `json:"name"`
+	HadWorkers            bool           `json:"hadWorkers"`
+	CAE                   string         `json:"cae,omitempty"`
+	TrainingActions       int            `json:"trainingActions" doc:"Number of training actions declared."`
+	TotalActionHours      int            `json:"totalActionHours" doc:"Sum of action durations (hours) across all declared training actions."`
+	WorkerRows            int            `json:"workerRows" doc:"Number of worker entries (one worker may appear in multiple situations)."`
+	DistinctWorkers       int            `json:"distinctWorkers" doc:"Number of distinct workers by normalized non-empty NISS."`
+	AttendanceRecords     int            `json:"attendanceRecords" doc:"Total worker training attendance records."`
+	TotalParticipantHours int            `json:"totalParticipantHours" doc:"Total trainee-hours (action duration summed across each attendance record)."`
+	BySituation           map[string]int `json:"bySituation"`
+	ByArea                []AreaHours    `json:"byArea"`
+}
+
+// jsonFieldPath maps ru.Problem Go struct paths (e.g. "Workers[0].NISS", "HadWorkers", "CAE")
+// to the JSON DTO field names used by rud's OpenAPI and MCP schemas (e.g. "workers[0].niss", "hadWorkers", "cae").
+var ruFieldMap = map[string]string{
+	"Application": "application",
+	"Name":        "name",
+	"Version":     "version",
+	"Company":     "company",
+	"Year":        "year",
+	"Entity":      "entity",
+	"HadWorkers":  "hadWorkers",
+	"CAE":         "cae",
+	"Trainings":   "trainings",
+	"Area":        "area",
+	"Modality":    "modality",
+	"Hours":       "hours",
+	"Provider":    "provider",
+	"Level":       "level",
+	"Workers":     "workers",
+	"Scheme":      "scheme",
+	"NISS":        "niss",
+	"Situation":   "situation",
+	"Records":     "records",
+	"Training":    "training",
+	"Initiative":  "initiative",
+	"Schedule":    "schedule",
+	"Certificate": "certificate",
+	"Periods":     "periods",
+}
+
+func jsonFieldPath(field string) string {
+	if field == "" {
+		return ""
+	}
+	parts := strings.Split(field, ".")
+	for i, seg := range parts {
+		name, idx := seg, ""
+		if b := strings.IndexByte(seg, '['); b >= 0 {
+			name, idx = seg[:b], seg[b:]
+		}
+		if mapped, ok := ruFieldMap[name]; ok {
+			parts[i] = mapped + idx
+		} else if len(name) > 0 {
+			parts[i] = strings.ToLower(name[:1]) + name[1:] + idx
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 func (d AnexoCDTO) toRU() ru.AnexoC {
@@ -127,7 +179,7 @@ func (d AnexoCDTO) toRU() ru.AnexoC {
 				for j, r := range w.Records {
 					rw.Records[j] = ru.Record{
 						Training: r.Training, Initiative: r.Initiative, Schedule: r.Schedule,
-						Certificate: r.Certificate, Periods: append([]string(nil), r.Periods...),
+						Certificate: r.Certificate, Periods: append([]string{}, r.Periods...),
 					}
 				}
 			}
@@ -156,9 +208,12 @@ func fromRU(a ru.AnexoC) AnexoCDTO {
 		if len(w.Records) > 0 {
 			wd.Records = make([]RecordDTO, len(w.Records))
 			for j, r := range w.Records {
+				// Always emit a non-nil JSON array for periods to conform with the OpenAPI/MCP outputSchema.
+				periods := make([]string, len(r.Periods))
+				copy(periods, r.Periods)
 				wd.Records[j] = RecordDTO{
 					Training: r.Training, Initiative: r.Initiative, Schedule: r.Schedule,
-					Certificate: r.Certificate, Periods: append([]string(nil), r.Periods...),
+					Certificate: r.Certificate, Periods: periods,
 				}
 			}
 		}
@@ -169,6 +224,7 @@ func fromRU(a ru.AnexoC) AnexoCDTO {
 
 func summarizeAnexoC(a ru.AnexoC) AnexoCSummary {
 	s := AnexoCSummary{
+		Valid:           a.Check() == nil,
 		Year:            a.Year,
 		Entity:          a.Entity,
 		Name:            a.Name,
@@ -181,7 +237,10 @@ func summarizeAnexoC(a ru.AnexoC) AnexoCSummary {
 	}
 	distinct := map[string]bool{}
 	areaMap := map[string]*AreaHours{}
+	areaWorkers := map[string]map[string]bool{}
+
 	for _, t := range a.Trainings {
+		s.TotalActionHours += t.Hours
 		ah := areaMap[t.Area]
 		if ah == nil {
 			name := ""
@@ -190,28 +249,35 @@ func summarizeAnexoC(a ru.AnexoC) AnexoCSummary {
 			}
 			ah = &AreaHours{Code: t.Area, Name: name}
 			areaMap[t.Area] = ah
+			areaWorkers[t.Area] = map[string]bool{}
 		}
 		ah.Actions++
+		ah.ActionHours += t.Hours
 	}
 	for _, w := range a.Workers {
-		if w.NISS != "" {
-			distinct[w.NISS] = true
+		niss := strings.TrimSpace(w.NISS)
+		if niss != "" {
+			distinct[niss] = true
 		}
 		s.BySituation[w.Situation]++
 		for _, r := range w.Records {
 			s.AttendanceRecords++
 			if r.Training >= 1 && r.Training <= len(a.Trainings) {
 				t := a.Trainings[r.Training-1]
-				s.TotalTrainingHours += t.Hours
+				s.TotalParticipantHours += t.Hours
 				if ah := areaMap[t.Area]; ah != nil {
-					ah.Attendees++
-					ah.Hours += t.Hours
+					ah.AttendanceRecords++
+					ah.ParticipantHours += t.Hours
+					if niss != "" {
+						areaWorkers[t.Area][niss] = true
+					}
 				}
 			}
 		}
 	}
 	s.DistinctWorkers = len(distinct)
-	for _, ah := range areaMap {
+	for code, ah := range areaMap {
+		ah.DistinctWorkers = len(areaWorkers[code])
 		s.ByArea = append(s.ByArea, *ah)
 	}
 	slices.SortFunc(s.ByArea, func(x, y AreaHours) int { return strings.Compare(x.Code, y.Code) })
@@ -226,11 +292,11 @@ func problemsToDTO(err error) []ProblemDTO {
 	if errors.As(err, &ps) {
 		out := make([]ProblemDTO, len(ps))
 		for i, p := range ps {
-			out[i] = ProblemDTO{Field: p.Field, Message: p.Message}
+			out[i] = ProblemDTO{Field: jsonFieldPath(p.Field), Message: p.Message}
 		}
 		return out
 	}
-	return []ProblemDTO{{Message: err.Error()}}
+	return []ProblemDTO{{Message: "Anexo C validation failed"}}
 }
 
 func (s *service) registerRoutes() {
@@ -318,7 +384,7 @@ func (s *service) registerRoutes() {
 	type validateNISSOut struct {
 		Body struct {
 			Valid bool   `json:"valid"`
-			Kind  string `json:"kind,omitempty" enum:"worker,employer," doc:"worker (starts with 1) or employer (starts with 2), when valid."`
+			Kind  string `json:"kind,omitempty" enum:"worker,legal_person" doc:"worker (starts with 1, natural person) or legal_person (starts with 2, pessoa coletiva), when valid."`
 		}
 	}
 	add(s, huma.Operation{
@@ -327,7 +393,7 @@ func (s *service) registerRoutes() {
 		Path:        "/v1/tools/niss/validate",
 		Tags:        toolTags,
 		Summary:     "Validate a Portuguese Segurança Social NISS",
-		Description: "Checks length, prefix (1=worker, 2=employer) and check digit for a Portuguese NISS.",
+		Description: "Checks length, prefix (1=worker/natural person, 2=legal person) and check digit for a Portuguese NISS.",
 	}, func(ctx context.Context, in *validateNISSIn) (*validateNISSOut, error) {
 		out := &validateNISSOut{}
 		if ru.ValidNISS(in.Body.NISS) {
@@ -335,7 +401,7 @@ func (s *service) registerRoutes() {
 			if in.Body.NISS[0] == '1' {
 				out.Body.Kind = "worker"
 			} else {
-				out.Body.Kind = "employer"
+				out.Body.Kind = "legal_person"
 			}
 		}
 		return out, nil
@@ -361,7 +427,7 @@ func (s *service) registerRoutes() {
 		Path:        "/v1/anexoc/validate",
 		Tags:        anexoTags,
 		Summary:     "Validate an Anexo C payload against RU 2025 rules",
-		Description: "Checks all Relatório Único 2025 schema, workbook and test-service rules and lists every problem by field.",
+		Description: "Checks all Relatório Único 2025 schema, workbook and test-service rules and lists every problem using JSON field paths.",
 	}, func(ctx context.Context, in *validateAnexoIn) (*validateAnexoOut, error) {
 		probs := problemsToDTO(in.Body.toRU().Check())
 		out := &validateAnexoOut{}
@@ -419,7 +485,7 @@ func (s *service) registerRoutes() {
 		Path:        "/v1/anexoc/summarize",
 		Tags:        anexoTags,
 		Summary:     "Summarize a Relatório Único Anexo C XML file",
-		Description: "Parses an Anexo C XML file and summarizes headcount by situation, training actions, attendees, and total hours by CNAEF area.",
+		Description: "Parses an Anexo C XML file and summarizes validity, headcount by situation, training action hours, distinct workers, attendance records, and participant-hours by CNAEF area.",
 	}, func(ctx context.Context, in *xmlIn) (*summarizeOut, error) {
 		a, err := ru.Read(strings.NewReader(in.Body.XML))
 		if err != nil {

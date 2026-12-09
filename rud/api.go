@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,9 +35,10 @@ All operations run locally and never contact the Relatório Único. Use ru_list_
 
 Anexo C files contain workers' names and Segurança Social numbers (NISS): show the user only what their task requires.`
 
+// maxBody bounds request bodies uniformly at 8 MiB across both HTTP and /mcp.
 const maxBody = 8 << 20
 
-// Never repeat caller values in validation errors (may contain worker names or NISS).
+// Never repeat caller values or unexpected property names in validation errors (may contain worker names or NISS).
 func init() {
 	huma.DefaultArrayNullable = false
 	newError := huma.NewError
@@ -44,6 +47,13 @@ func init() {
 			var d *huma.ErrorDetail
 			if errors.As(e, &d) {
 				d.Value = nil
+				if d.Message == "unexpected property" {
+					if idx := strings.LastIndexByte(d.Location, '.'); idx > 0 {
+						d.Location = d.Location[:idx]
+					} else {
+						d.Location = "body"
+					}
+				}
 			}
 		}
 		return newError(status, msg, errs...)
@@ -80,7 +90,10 @@ func newService(token string, log *slog.Logger) (*service, http.Handler) {
 	s.api.UseMiddleware(s.authMiddleware)
 	s.registerRoutes()
 
-	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, nil)
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
+		MaxRequestBodyBytes: maxBody,
+		SessionTimeout:      30 * time.Minute,
+	})
 	mux.Handle("/mcp", s.requireToken(mcpHandler))
 
 	return s, s.logging(mux)
@@ -92,6 +105,7 @@ func (s *service) authMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	if !tokenMatch(bearerToken(ctx.Header("Authorization")), s.token) {
+		ctx.SetHeader("WWW-Authenticate", `Bearer realm="rud"`)
 		huma.WriteErr(s.api, ctx, http.StatusUnauthorized, "valid bearer token required")
 		return
 	}
@@ -101,6 +115,7 @@ func (s *service) authMiddleware(ctx huma.Context, next func(huma.Context)) {
 func (s *service) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tokenMatch(bearerToken(r.Header.Get("Authorization")), s.token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="rud"`)
 			http.Error(w, "valid bearer token required", http.StatusUnauthorized)
 			return
 		}
@@ -134,25 +149,27 @@ func (r *statusRecorder) Flush() {
 }
 
 func bearerToken(hdr string) string {
-	tok, ok := strings.CutPrefix(hdr, "Bearer ")
-	if !ok {
+	const prefix = "bearer "
+	if len(hdr) < len(prefix) || !strings.EqualFold(hdr[:len(prefix)], prefix) {
 		return ""
 	}
-	return strings.TrimSpace(tok)
+	return strings.TrimSpace(hdr[len(prefix):])
 }
 
 func tokenMatch(got, want string) bool {
-	if want == "" || len(got) != len(want) {
+	if want == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+	gh := sha256.Sum256([]byte(got))
+	wh := sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(gh[:], wh[:]) == 1
 }
 
 func add[I, O any](s *service, op huma.Operation, run func(context.Context, *I) (*O, error)) {
 	op.MaxBodyBytes = maxBody
 	huma.Register(s.api, op, func(ctx context.Context, in *I) (*O, error) {
 		out, err := run(ctx, in)
-		return out, s.httpError(err)
+		return out, s.httpError(err, true)
 	})
 
 	t := reflect.TypeFor[I]()
@@ -166,11 +183,13 @@ func add[I, O any](s *service, op huma.Operation, run func(context.Context, *I) 
 	result, _ := reflect.TypeFor[O]().FieldByName("Body")
 
 	destructive, openWorld := false, false
+	inSchema := inlineSchema(reg, t, inHint)
+	stripReadOnlyProps(inSchema)
 	s.mcp.AddTool(&mcp.Tool{
 		Name:         "ru_" + strings.ReplaceAll(op.OperationID, "-", "_"),
 		Title:        op.Summary,
 		Description:  op.Description,
-		InputSchema:  inlineSchema(reg, t, inHint),
+		InputSchema:  inSchema,
 		OutputSchema: inlineSchema(reg, result.Type, outHint),
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    true,
@@ -185,6 +204,9 @@ func add[I, O any](s *service, op huma.Operation, run func(context.Context, *I) 
 			target = reflect.ValueOf(in).Elem().FieldByName("Body").Addr().Interface()
 		}
 		args := req.Params.Arguments
+		if len(args) > maxBody {
+			return toolError(huma.Error413RequestEntityTooLarge("request body exceeds maximum allowed size")), nil
+		}
 		if len(args) == 0 || string(args) == "null" {
 			args = json.RawMessage("{}")
 		}
@@ -202,7 +224,7 @@ func add[I, O any](s *service, op huma.Operation, run func(context.Context, *I) 
 		}
 		out, err := run(ctx, in)
 		if err != nil {
-			return toolError(s.httpError(err)), nil
+			return toolError(s.httpError(err, false)), nil
 		}
 		b := reflect.ValueOf(out).Elem().FieldByName("Body").Interface()
 		j, err := json.Marshal(b)
@@ -227,7 +249,7 @@ func toolError(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
-func (s *service) httpError(err error) error {
+func (s *service) httpError(err error, httpBodyPrefix bool) error {
 	if err == nil {
 		return nil
 	}
@@ -239,11 +261,28 @@ func (s *service) httpError(err error) error {
 	if errors.As(err, &problems) {
 		details := make([]error, len(problems))
 		for i, p := range problems {
-			details[i] = &huma.ErrorDetail{Location: p.Field, Message: p.Message}
+			loc := jsonFieldPath(p.Field)
+			if httpBodyPrefix && loc != "" {
+				loc = "body." + loc
+			}
+			details[i] = &huma.ErrorDetail{Location: loc, Message: p.Message}
 		}
 		return huma.Error422UnprocessableEntity("Anexo C validation failed", details...)
 	}
-	return huma.Error400BadRequest(fmt.Sprintf("invalid Anexo C input: %v", err))
+	// Never echo raw ru.Read / XML / strconv error strings that may contain worker names or NISS.
+	var syn *xml.SyntaxError
+	if errors.As(err, &syn) {
+		return huma.Error400BadRequest(fmt.Sprintf("invalid Anexo C XML syntax at line %d", syn.Line))
+	}
+	return huma.Error400BadRequest("invalid Anexo C XML")
+}
+
+func stripReadOnlyProps(schema map[string]any) {
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(props, "$schema")
 }
 
 func inlineSchema(reg huma.Registry, t reflect.Type, hint string) map[string]any {

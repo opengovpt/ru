@@ -4,7 +4,7 @@
 //	rud serve    serve the HTTP API and MCP endpoint (/mcp)
 //	rud openapi  print the OpenAPI document (3.1, or 3.0.3 with --3.0)
 //	rud mcp      relay a running rud's MCP tools over stdin/stdout
-//	rud check    parse, validate and summarize a Relatório Único Anexo C XML file
+//	rud check    parse, validate and summarize a Relatório Único Anexo C XML file (or '-' for stdin)
 package main
 
 import (
@@ -14,11 +14,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,6 +28,15 @@ import (
 
 	"github.com/opengovpt/ru"
 )
+
+// exitError carries an explicit exit code (1 = Anexo C validation failed, 2 = usage/operational error).
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -48,30 +59,76 @@ func main() {
 	case "check":
 		err = runCheck(args)
 	default:
-		err = fmt.Errorf("unknown command %q: rud serve | openapi | mcp | check", cmd)
+		err = &exitError{code: 2, err: fmt.Errorf("unknown command %q: rud serve | openapi | mcp | check", cmd)}
 	}
 	if err != nil {
+		code := 2
+		var ee *exitError
+		if errors.As(err, &ee) {
+			code = ee.code
+		}
 		log.Error(err.Error())
-		os.Exit(1)
+		os.Exit(code)
 	}
+}
+
+func validateToken(token string) error {
+	if len(token) < 24 {
+		return errors.New("set RUD_TOKEN to at least 24 characters (openssl rand -hex 24)")
+	}
+	if strings.TrimSpace(token) != token {
+		return errors.New("RUD_TOKEN must not start or end with whitespace")
+	}
+	distinct := map[rune]struct{}{}
+	for _, r := range token {
+		distinct[r] = struct{}{}
+	}
+	if len(distinct) < 6 {
+		return errors.New("RUD_TOKEN is too weak (use openssl rand -hex 24)")
+	}
+	return nil
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func serve(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:8080", "address to listen on")
+	addr := fs.String("addr", "127.0.0.1:8080", "address to listen on (use TLS proxy for non-loopback)")
 	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return &exitError{code: 2, err: errors.New("serve takes no positional arguments")}
+	}
 
 	token := os.Getenv("RUD_TOKEN")
 	_ = os.Unsetenv("RUD_TOKEN")
-	if len(token) < 24 {
-		return errors.New("set RUD_TOKEN to at least 24 characters (openssl rand -hex 24)")
+	if err := validateToken(token); err != nil {
+		return &exitError{code: 2, err: err}
+	}
+	if !isLoopbackAddr(*addr) {
+		log.Warn("binding non-loopback address over plain HTTP; place TLS in front for remote callers", "addr", *addr)
 	}
 	_, h := newService(token, log)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -93,6 +150,9 @@ func openapi(args []string) error {
 	v30 := fs.Bool("3.0", false, "write OpenAPI 3.0.3 instead of 3.1")
 	server := fs.String("server", "", "rud's public URL for the OpenAPI servers block")
 	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return &exitError{code: 2, err: errors.New("openapi takes no positional arguments")}
+	}
 
 	s, _ := newService("token", slog.New(slog.DiscardHandler))
 	if *server != "" {
@@ -121,17 +181,23 @@ func runCheck(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
-		return errors.New("usage: rud check <file.xml>")
+		return &exitError{code: 2, err: errors.New("usage: rud check <file.xml | ->")}
 	}
-	f, err := os.Open(fs.Arg(0))
-	if err != nil {
-		return err
+	var r io.Reader
+	if fs.Arg(0) == "-" {
+		r = os.Stdin
+	} else {
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			return &exitError{code: 2, err: err}
+		}
+		defer f.Close()
+		r = f
 	}
-	defer f.Close()
 
-	a, err := ru.Read(f)
+	a, err := ru.Read(r)
 	if err != nil {
-		return err
+		return &exitError{code: 2, err: err}
 	}
 	probs := problemsToDTO(a.Check())
 	report := struct {
@@ -146,10 +212,10 @@ func runCheck(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(report); err != nil {
-		return err
+		return &exitError{code: 2, err: err}
 	}
 	if !report.Valid {
-		return errors.New("Anexo C validation failed")
+		return &exitError{code: 1, err: errors.New("Anexo C validation failed")}
 	}
 	return nil
 }
