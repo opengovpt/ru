@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +166,7 @@ func TestHTTPAndMCPEndToEnd(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:   srv.URL + "/mcp",
-		HTTPClient: &http.Client{Transport: bearerTransport{token: testToken}},
+		HTTPClient: &http.Client{Transport: toRud{find: at(srv.URL+"/mcp", testToken)}},
 	}, nil)
 	if err != nil {
 		t.Fatalf("MCP connect: %v", err)
@@ -331,7 +333,7 @@ func TestRelayAndTokenAndCheckExitCodes(t *testing.T) {
 	defer srv.Close()
 
 	// Wrong token fails relay connect.
-	if err := relay(context.Background(), srv.URL+"/mcp", "wrong-token-0123456789abcdef", nil); err == nil {
+	if err := relay(context.Background(), at(srv.URL+"/mcp", "wrong-token-0123456789abcdef"), nil); err == nil {
 		t.Fatal("expected relay with wrong token to fail")
 	}
 
@@ -341,7 +343,7 @@ func TestRelayAndTokenAndCheckExitCodes(t *testing.T) {
 	clientT, serverT := mcp.NewInMemoryTransports()
 	relayDone := make(chan error, 1)
 	go func() {
-		relayDone <- relay(ctx, srv.URL+"/mcp", testToken, serverT)
+		relayDone <- relay(ctx, at(srv.URL+"/mcp", testToken), serverT)
 	}()
 	c := mcp.NewClient(&mcp.Implementation{Name: "relay-test", Version: "0.0.1"}, nil)
 	cs, err := c.Connect(ctx, clientT, nil)
@@ -462,7 +464,7 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	defer cancel()
 	cTrans, sTrans := mcp.NewInMemoryTransports()
 	relayDone := make(chan error, 1)
-	go func() { relayDone <- relay(ctx, srv.URL+"/mcp", testToken, sTrans) }()
+	go func() { relayDone <- relay(ctx, at(srv.URL+"/mcp", testToken), sTrans) }()
 	c := mcp.NewClient(&mcp.Implementation{Name: "r2-test", Version: "0"}, nil)
 	cs, err := c.Connect(ctx, cTrans, nil)
 	if err != nil {
@@ -488,52 +490,150 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 	}
 
-	// Malformed JSON sent straight to /mcp must return 400 without echoing payload.
-	badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0", Zacarias 19876543218`))
-	badMCPReq.Header.Set("Content-Type", "application/json")
-	badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
-	badMCPResp, err := http.DefaultClient.Do(badMCPReq)
-	if err != nil {
-		t.Fatalf("malformed /mcp POST: %v", err)
-	}
-	badMCPBody, _ := io.ReadAll(badMCPResp.Body)
-	badMCPResp.Body.Close()
-	if badMCPResp.StatusCode != http.StatusBadRequest {
-		t.Errorf("malformed /mcp POST status = %d, want 400", badMCPResp.StatusCode)
-	}
-	for _, secret := range []string{"Zacarias", "19876543218"} {
-		if strings.Contains(string(badMCPBody), secret) {
-			t.Errorf("malformed /mcp POST leaked %q: %s", secret, badMCPBody)
+	// Malformed JSON, duplicate case-folded keys, bad _meta, bad initialize params, and invalid
+	// tools/call shapes sent straight to /mcp must NEVER echo caller PII (worker names or NISS).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"malformed JSON", `{"jsonrpc":"2.0", Zacarias 19876543218`},
+		{"non-string tools/call name", `{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/call","params":{"name":123,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"duplicate case-folded Method key", `{"jsonrpc":"2.0","id":1,"method":"tools/call","Method":"ping","params":{"name":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"malformed _meta inside params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","_meta":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"string initialize params", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":"Zacarias 19876543218"}`},
+		{"non-object tools/call params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"Zacarias 19876543218"}`},
+		{"non-object tools/call arguments", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","arguments":"Zacarias 19876543218"}}`},
+	} {
+		badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(tc.body))
+		badMCPReq.Header.Set("Content-Type", "application/json")
+		badMCPReq.Header.Set("Accept", "application/json, text/event-stream")
+		badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
+		badMCPResp, err := http.DefaultClient.Do(badMCPReq)
+		if err != nil {
+			t.Fatalf("%s POST: %v", tc.name, err)
+		}
+		badMCPBody, _ := io.ReadAll(badMCPResp.Body)
+		badMCPResp.Body.Close()
+		if badMCPResp.StatusCode < 400 && !bytes.Contains(badMCPBody, []byte(`"error"`)) && !bytes.Contains(badMCPBody, []byte(`"isError":true`)) {
+			t.Errorf("%s expected HTTP 4xx, JSON-RPC error, or MCP isError, got HTTP %d: %s", tc.name, badMCPResp.StatusCode, badMCPBody)
+		}
+		if tc.name == "non-string tools/call name" && !bytes.Contains(badMCPBody, []byte(`9007199254740993`)) {
+			t.Errorf("64-bit JSON-RPC id was rounded: %s", badMCPBody)
+		}
+		for _, secret := range []string{"Zacarias", "19876543218"} {
+			if strings.Contains(string(badMCPBody), secret) {
+				t.Errorf("%s leaked %q (HTTP %d): %s", tc.name, secret, badMCPResp.StatusCode, badMCPBody)
+			}
 		}
 	}
+
 	cs.Close()
 	cancel()
 	<-relayDone
 
-	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects while
-	//    upstream is completely down, then recovers once upstream returns (no nil-pointer panic).
+	// Verify real SEP-2575 (2026-07-28) SSE streaming (subscriptions/listen) commits headers and
+	// flushes notifications/subscriptions/acknowledged immediately without hanging.
+	const sepMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	listenCtx, listenCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer listenCancel()
+	listenReq, _ := http.NewRequestWithContext(listenCtx, http.MethodPost, srv.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{`+sepMeta+`,"notifications":{"toolsListChanged":true}}}`))
+	listenReq.Header.Set("Content-Type", "application/json")
+	listenReq.Header.Set("Accept", "application/json, text/event-stream")
+	listenReq.Header.Set("Authorization", "Bearer "+testToken)
+	listenReq.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	listenReq.Header.Set("Mcp-Method", "subscriptions/listen")
+	listenResp, err := http.DefaultClient.Do(listenReq)
+	if err != nil {
+		t.Fatalf("subscriptions/listen hung or failed: %v", err)
+	}
+	if listenResp.StatusCode != http.StatusOK || !strings.HasPrefix(listenResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("listen: want 200 text/event-stream, got %d %q", listenResp.StatusCode, listenResp.Header.Get("Content-Type"))
+	}
+	sc := bufio.NewScanner(listenResp.Body)
+	acked := false
+	for sc.Scan() {
+		if strings.Contains(sc.Text(), "notifications/subscriptions/acknowledged") {
+			acked = true
+			break
+		}
+	}
+	if !acked {
+		t.Fatalf("listen: acknowledged event not flushed before deadline: %v", sc.Err())
+	}
+	listenCancel()
+	listenResp.Body.Close()
+
+	// Verify 4xx JSON-RPC protocol negotiation (-32022) stays 400 application/json with 64-bit id
+	// and data.supported intact while dropping caller-controlled data.requested and PII.
+	badVer := "2099-Zacarias-19876543218"
+	discReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+badVer+`"}}}`))
+	discReq.Header.Set("Content-Type", "application/json")
+	discReq.Header.Set("Accept", "application/json, text/event-stream")
+	discReq.Header.Set("Mcp-Protocol-Version", badVer)
+	discReq.Header.Set("Mcp-Method", "tools/list")
+	discReq.Header.Set("Authorization", "Bearer "+testToken)
+	discResp, err := http.DefaultClient.Do(discReq)
+	if err != nil {
+		t.Fatalf("-32022 request: %v", err)
+	}
+	discBody, _ := io.ReadAll(discResp.Body)
+	discResp.Body.Close()
+	if discResp.StatusCode != http.StatusBadRequest || !strings.HasPrefix(discResp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("-32022: want 400 application/json, got %d %q: %s", discResp.StatusCode, discResp.Header.Get("Content-Type"), discBody)
+	}
+	if strings.Contains(string(discBody), "Zacarias") || strings.Contains(string(discBody), "19876543218") {
+		t.Fatalf("-32022 leaked requested version: %s", discBody)
+	}
+	if !strings.Contains(string(discBody), `"id":9007199254740993`) {
+		t.Fatalf("-32022 lost 64-bit id: %s", discBody)
+	}
+	var negMsg struct {
+		Error struct {
+			Code int                        `json:"code"`
+			Data map[string]json.RawMessage `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(discBody, &negMsg); err != nil || negMsg.Error.Code != -32022 {
+		t.Fatalf("-32022 bad JSON-RPC error: err=%v body=%s", err, discBody)
+	}
+	if _, ok := negMsg.Error.Data["supported"]; !ok {
+		t.Fatalf("-32022 dropped data.supported: %s", discBody)
+	}
+	if _, ok := negMsg.Error.Data["requested"]; ok {
+		t.Fatalf("-32022 kept data.requested: %s", discBody)
+	}
+
+	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects that
+	//    leave cs == nil, then recovers once upstream accepts initialize again (no nil-pointer panic).
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	startStateful := func(l net.Listener) *http.Server {
-		sTmp, _ := newService(testToken, slog.New(slog.DiscardHandler))
-		shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sTmp.mcp }, &mcp.StreamableHTTPOptions{
-			MaxRequestBodyBytes: maxBody,
-			SessionTimeout:      150 * time.Millisecond,
-		})
-		hs := &http.Server{Handler: sTmp.requireToken(shortMCP)}
-		go func() { _ = hs.Serve(l) }()
-		return hs
-	}
-	hs1 := startStateful(ln)
+	var rejectInit atomic.Bool
+	sTmp, _ := newService(testToken, slog.New(slog.DiscardHandler))
+	shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sTmp.mcp }, &mcp.StreamableHTTPOptions{
+		MaxRequestBodyBytes: maxBody,
+		SessionTimeout:      150 * time.Millisecond,
+	})
+	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rejectInit.Load() && r.Header.Get("Mcp-Session-Id") == "" {
+			http.Error(w, "upstream temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		shortMCP.ServeHTTP(w, r)
+	})
+	hs1 := &http.Server{Handler: sTmp.requireToken(gated)}
+	go func() { _ = hs1.Serve(ln) }()
+	defer hs1.Close()
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	cTrans2, sTrans2 := mcp.NewInMemoryTransports()
 	relayDone2 := make(chan error, 1)
-	go func() { relayDone2 <- relay(ctx2, "http://"+addr, testToken, sTrans2) }()
+	go func() { relayDone2 <- relay(ctx2, at("http://"+addr, testToken), sTrans2) }()
 	c2 := mcp.NewClient(&mcp.Implementation{Name: "r2-reconnect", Version: "0"}, nil)
 	cs2, err := c2.Connect(ctx2, cTrans2, nil)
 	if err != nil {
@@ -547,23 +647,36 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	if r2, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r2.IsError {
 		t.Fatalf("post-expiry relay call did not recover: err=%v res=%+v", err, r2)
 	}
-	// Now shut upstream completely down; two calls fail without panicking the relay.
+	// Let the new session expire AND reject fresh initialize requests:
+	// Call 1 sees "session not found" -> reconnect sets cs = nil and fails connect -> cs stays nil.
+	// Call 2 exercises the cur == nil guard without panicking.
+	time.Sleep(300 * time.Millisecond)
+	rejectInit.Store(true)
+	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
+		t.Fatal("expected error when reconnect fails after session expiry (call 1)")
+	}
+	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
+		t.Fatal("expected error while cs == nil and initialize still fails (call 2)")
+	}
+	// Re-enable initialize -> Call 3 reconnects cleanly from cs == nil and succeeds.
+	rejectInit.Store(false)
+	if r3, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r3.IsError {
+		t.Fatalf("post-outage recovery from nil session failed: err=%v res=%+v", err, r3)
+	}
+	// Full server close & restart on the same address also recovers cleanly.
 	_ = hs1.Close()
 	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
-		t.Fatal("expected error while upstream is down (call 1)")
+		t.Fatal("expected error while upstream is closed")
 	}
-	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
-		t.Fatal("expected error while upstream is down (call 2, nil session guard)")
-	}
-	// Bring upstream back on the same address -> relay reconnects from nil session and succeeds.
 	ln2, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatalf("re-listen %s: %v", addr, err)
 	}
-	hs2 := startStateful(ln2)
+	hs2 := &http.Server{Handler: sTmp.requireToken(shortMCP)}
+	go func() { _ = hs2.Serve(ln2) }()
 	defer hs2.Close()
-	if r3, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r3.IsError {
-		t.Fatalf("post-outage recovery call failed: err=%v res=%+v", err, r3)
+	if r4, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r4.IsError {
+		t.Fatalf("post-restart recovery failed: err=%v res=%+v", err, r4)
 	}
 	cs2.Close()
 	cancel2()

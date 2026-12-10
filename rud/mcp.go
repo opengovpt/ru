@@ -15,6 +15,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// stdio relays a running rud's MCP tools over stdin and stdout for AI clients that start tools as programs.
+// Given neither RUD_TOKEN nor --url, it finds rud app running on this computer via the app.json note in
+// os.UserConfigDir() (e.g. ~/.config/rud/app.json on Linux, ~/Library/Application Support/rud/app.json on macOS,
+// %AppData%\rud\app.json on Windows).
 func stdio(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	address := fs.String("url", "http://127.0.0.1:8080/mcp", "the running rud's MCP address")
@@ -25,16 +29,41 @@ func stdio(ctx context.Context, args []string) error {
 
 	token := os.Getenv("RUD_TOKEN")
 	_ = os.Unsetenv("RUD_TOKEN")
-	if token == "" {
-		return errors.New("set RUD_TOKEN to rud's bearer token")
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "url" })
+
+	var find func(context.Context) (note, error)
+	if token == "" && !given {
+		find = fromNote
+	} else {
+		if token == "" {
+			return errors.New("set RUD_TOKEN to rud's bearer token")
+		}
+		if err := checkMCPURL(*address); err != nil {
+			return fmt.Errorf("rud's address: %w", err)
+		}
+		find = at(*address, token)
 	}
-	if err := checkMCPURL(*address); err != nil {
-		return fmt.Errorf("rud's address: %w", err)
-	}
-	if err := relay(ctx, *address, token, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+	if err := relay(ctx, find, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil
+}
+
+func at(address, token string) func(context.Context) (note, error) {
+	return func(context.Context) (note, error) {
+		return note{URL: address, Token: token}, nil
+	}
+}
+
+func fromNote(ctx context.Context) (note, error) {
+	if n, err := readNote(); err == nil {
+		// Verify proof-of-life before sending the bearer token: a crashed run leaves its note behind.
+		if _, ok := running(ctx, n); ok {
+			return n, nil
+		}
+	}
+	return note{}, errors.New("rud app is not running on this computer: start rud, or set RUD_TOKEN to a running rud's token")
 }
 
 func checkMCPURL(raw string) error {
@@ -61,13 +90,17 @@ func checkMCPURL(raw string) error {
 	return fmt.Errorf("unsupported scheme %q", u.Scheme)
 }
 
-func relay(ctx context.Context, endpoint, token string, t mcp.Transport) error {
+func relay(ctx context.Context, find func(context.Context) (note, error), t mcp.Transport) error {
 	connect := func(cctx context.Context) (*mcp.ClientSession, error) {
+		first, err := find(cctx)
+		if err != nil {
+			return nil, err
+		}
 		client := mcp.NewClient(&mcp.Implementation{Name: "rud-mcp", Version: version()}, nil)
 		return client.Connect(cctx, &mcp.StreamableClientTransport{
-			Endpoint: endpoint,
+			Endpoint: first.URL,
 			HTTPClient: &http.Client{
-				Transport: bearerTransport{token: token},
+				Transport: toRud{find: find},
 				CheckRedirect: func(*http.Request, []*http.Request) error {
 					return http.ErrUseLastResponse
 				},
@@ -151,10 +184,29 @@ func shouldReconnectRelay(err error) bool {
 	return strings.Contains(s, "session not found") || strings.Contains(s, "connection closed")
 }
 
-type bearerTransport struct{ token string }
+// toRud routes each request to the rud named by find with its bearer token.
+// Asking on every request lets rud mcp keep working if rud app restarts on a new port or token.
+type toRud struct {
+	find func(context.Context) (note, error)
+}
 
-func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t toRud) RoundTrip(r *http.Request) (*http.Response, error) {
+	n, err := t.find(r.Context())
+	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
+	u, err := url.Parse(n.URL)
+	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
 	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token)
+	r.URL.Scheme, r.URL.Host, r.Host = u.Scheme, u.Host, u.Host
+	r.Header.Set("Authorization", "Bearer "+n.Token)
 	return http.DefaultTransport.RoundTrip(r)
 }
