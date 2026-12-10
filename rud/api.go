@@ -78,11 +78,12 @@ func isJSONDecodeError(s string) bool {
 }
 
 type service struct {
-	token string
-	mux   *http.ServeMux
-	api   huma.API
-	mcp   *mcp.Server
-	log   *slog.Logger
+	token    string
+	mux      *http.ServeMux
+	unlogged func(*http.Request) bool
+	api      huma.API
+	mcp      *mcp.Server
+	log      *slog.Logger
 }
 
 func newService(token string, log *slog.Logger) (*service, http.Handler) {
@@ -143,7 +144,7 @@ func validateMCPJSONBody(next http.Handler) http.Handler {
 				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			if !json.Valid(raw) {
+			if !validMCPPayload(raw) {
 				http.Error(w, "invalid JSON-RPC request", http.StatusBadRequest)
 				return
 			}
@@ -151,6 +152,77 @@ func validateMCPJSONBody(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// validMCPPayload verifies that a POST /mcp body is valid JSON-RPC 2.0 object structure and that
+// tools/call requests carry a string tool name and object/null arguments so malformed payloads never
+// reach the SDK's unmarshaler and echo caller data (such as worker names or NISS) in error text.
+func validMCPPayload(raw []byte) bool {
+	if !json.Valid(raw) {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] == '[' {
+		var msgs []json.RawMessage
+		if err := json.Unmarshal(trimmed, &msgs); err != nil || len(msgs) == 0 {
+			return false
+		}
+		for _, m := range msgs {
+			if !validMCPMessage(m) {
+				return false
+			}
+		}
+		return true
+	}
+	return validMCPMessage(trimmed)
+}
+
+func validMCPMessage(msg []byte) bool {
+	trimmed := bytes.TrimSpace(msg)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var env struct {
+		Method json.RawMessage `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return false
+	}
+	if len(env.Method) == 0 {
+		return true // JSON-RPC response message
+	}
+	var method string
+	if err := json.Unmarshal(env.Method, &method); err != nil {
+		return false
+	}
+	if method == "tools/call" {
+		pTrim := bytes.TrimSpace(env.Params)
+		if len(pTrim) == 0 || pTrim[0] != '{' {
+			return false
+		}
+		var p struct {
+			Name      json.RawMessage `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(pTrim, &p); err != nil {
+			return false
+		}
+		var name string
+		if len(p.Name) == 0 || json.Unmarshal(p.Name, &name) != nil || name == "" {
+			return false
+		}
+		if len(p.Arguments) > 0 {
+			aTrim := bytes.TrimSpace(p.Arguments)
+			if string(aTrim) != "null" && (len(aTrim) == 0 || aTrim[0] != '{') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *service) requireToken(next http.Handler) http.Handler {
@@ -169,6 +241,9 @@ func (s *service) logging(next http.Handler) http.Handler {
 		start := time.Now()
 		rw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rw, r)
+		if s.unlogged != nil && s.unlogged(r) && rw.status < 400 {
+			return
+		}
 		s.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", rw.status, "dur", time.Since(start).Round(time.Millisecond))
 	})
 }

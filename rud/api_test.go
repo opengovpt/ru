@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func TestHTTPAndMCPEndToEnd(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:   srv.URL + "/mcp",
-		HTTPClient: &http.Client{Transport: bearerTransport{token: testToken}},
+		HTTPClient: &http.Client{Transport: toRud{find: at(srv.URL+"/mcp", testToken)}},
 	}, nil)
 	if err != nil {
 		t.Fatalf("MCP connect: %v", err)
@@ -331,7 +332,7 @@ func TestRelayAndTokenAndCheckExitCodes(t *testing.T) {
 	defer srv.Close()
 
 	// Wrong token fails relay connect.
-	if err := relay(context.Background(), srv.URL+"/mcp", "wrong-token-0123456789abcdef", nil); err == nil {
+	if err := relay(context.Background(), at(srv.URL+"/mcp", "wrong-token-0123456789abcdef"), nil); err == nil {
 		t.Fatal("expected relay with wrong token to fail")
 	}
 
@@ -341,7 +342,7 @@ func TestRelayAndTokenAndCheckExitCodes(t *testing.T) {
 	clientT, serverT := mcp.NewInMemoryTransports()
 	relayDone := make(chan error, 1)
 	go func() {
-		relayDone <- relay(ctx, srv.URL+"/mcp", testToken, serverT)
+		relayDone <- relay(ctx, at(srv.URL+"/mcp", testToken), serverT)
 	}()
 	c := mcp.NewClient(&mcp.Implementation{Name: "relay-test", Version: "0.0.1"}, nil)
 	cs, err := c.Connect(ctx, clientT, nil)
@@ -462,7 +463,7 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	defer cancel()
 	cTrans, sTrans := mcp.NewInMemoryTransports()
 	relayDone := make(chan error, 1)
-	go func() { relayDone <- relay(ctx, srv.URL+"/mcp", testToken, sTrans) }()
+	go func() { relayDone <- relay(ctx, at(srv.URL+"/mcp", testToken), sTrans) }()
 	c := mcp.NewClient(&mcp.Implementation{Name: "r2-test", Version: "0"}, nil)
 	cs, err := c.Connect(ctx, cTrans, nil)
 	if err != nil {
@@ -488,52 +489,67 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 	}
 
-	// Malformed JSON sent straight to /mcp must return 400 without echoing payload.
-	badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0", Zacarias 19876543218`))
-	badMCPReq.Header.Set("Content-Type", "application/json")
-	badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
-	badMCPResp, err := http.DefaultClient.Do(badMCPReq)
-	if err != nil {
-		t.Fatalf("malformed /mcp POST: %v", err)
-	}
-	badMCPBody, _ := io.ReadAll(badMCPResp.Body)
-	badMCPResp.Body.Close()
-	if badMCPResp.StatusCode != http.StatusBadRequest {
-		t.Errorf("malformed /mcp POST status = %d, want 400", badMCPResp.StatusCode)
-	}
-	for _, secret := range []string{"Zacarias", "19876543218"} {
-		if strings.Contains(string(badMCPBody), secret) {
-			t.Errorf("malformed /mcp POST leaked %q: %s", secret, badMCPBody)
+	// Malformed JSON and invalid tools/call shapes sent straight to /mcp must return 400 without echoing payload.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"malformed JSON", `{"jsonrpc":"2.0", Zacarias 19876543218`},
+		{"non-string tools/call name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":123,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"non-object tools/call params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"Zacarias 19876543218"}`},
+		{"non-object tools/call arguments", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","arguments":"Zacarias 19876543218"}}`},
+	} {
+		badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(tc.body))
+		badMCPReq.Header.Set("Content-Type", "application/json")
+		badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
+		badMCPResp, err := http.DefaultClient.Do(badMCPReq)
+		if err != nil {
+			t.Fatalf("%s POST: %v", tc.name, err)
+		}
+		badMCPBody, _ := io.ReadAll(badMCPResp.Body)
+		badMCPResp.Body.Close()
+		if badMCPResp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400", tc.name, badMCPResp.StatusCode)
+		}
+		for _, secret := range []string{"Zacarias", "19876543218"} {
+			if strings.Contains(string(badMCPBody), secret) {
+				t.Errorf("%s leaked %q: %s", tc.name, secret, badMCPBody)
+			}
 		}
 	}
 	cs.Close()
 	cancel()
 	<-relayDone
 
-	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects while
-	//    upstream is completely down, then recovers once upstream returns (no nil-pointer panic).
+	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects that
+	//    leave cs == nil, then recovers once upstream accepts initialize again (no nil-pointer panic).
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	startStateful := func(l net.Listener) *http.Server {
-		sTmp, _ := newService(testToken, slog.New(slog.DiscardHandler))
-		shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sTmp.mcp }, &mcp.StreamableHTTPOptions{
-			MaxRequestBodyBytes: maxBody,
-			SessionTimeout:      150 * time.Millisecond,
-		})
-		hs := &http.Server{Handler: sTmp.requireToken(shortMCP)}
-		go func() { _ = hs.Serve(l) }()
-		return hs
-	}
-	hs1 := startStateful(ln)
+	var rejectInit atomic.Bool
+	sTmp, _ := newService(testToken, slog.New(slog.DiscardHandler))
+	shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sTmp.mcp }, &mcp.StreamableHTTPOptions{
+		MaxRequestBodyBytes: maxBody,
+		SessionTimeout:      150 * time.Millisecond,
+	})
+	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rejectInit.Load() && r.Header.Get("Mcp-Session-Id") == "" {
+			http.Error(w, "upstream temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		shortMCP.ServeHTTP(w, r)
+	})
+	hs1 := &http.Server{Handler: sTmp.requireToken(gated)}
+	go func() { _ = hs1.Serve(ln) }()
+	defer hs1.Close()
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	cTrans2, sTrans2 := mcp.NewInMemoryTransports()
 	relayDone2 := make(chan error, 1)
-	go func() { relayDone2 <- relay(ctx2, "http://"+addr, testToken, sTrans2) }()
+	go func() { relayDone2 <- relay(ctx2, at("http://"+addr, testToken), sTrans2) }()
 	c2 := mcp.NewClient(&mcp.Implementation{Name: "r2-reconnect", Version: "0"}, nil)
 	cs2, err := c2.Connect(ctx2, cTrans2, nil)
 	if err != nil {
@@ -547,23 +563,21 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	if r2, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r2.IsError {
 		t.Fatalf("post-expiry relay call did not recover: err=%v res=%+v", err, r2)
 	}
-	// Now shut upstream completely down; two calls fail without panicking the relay.
-	_ = hs1.Close()
+	// Let the new session expire AND reject fresh initialize requests:
+	// Call 1 sees "session not found" -> reconnect sets cs = nil and fails connect -> cs stays nil.
+	// Call 2 exercises the cur == nil guard without panicking.
+	time.Sleep(300 * time.Millisecond)
+	rejectInit.Store(true)
 	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
-		t.Fatal("expected error while upstream is down (call 1)")
+		t.Fatal("expected error when reconnect fails after session expiry (call 1)")
 	}
 	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
-		t.Fatal("expected error while upstream is down (call 2, nil session guard)")
+		t.Fatal("expected error while cs == nil and initialize still fails (call 2)")
 	}
-	// Bring upstream back on the same address -> relay reconnects from nil session and succeeds.
-	ln2, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("re-listen %s: %v", addr, err)
-	}
-	hs2 := startStateful(ln2)
-	defer hs2.Close()
+	// Re-enable initialize -> Call 3 reconnects cleanly from cs == nil and succeeds.
+	rejectInit.Store(false)
 	if r3, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r3.IsError {
-		t.Fatalf("post-outage recovery call failed: err=%v res=%+v", err, r3)
+		t.Fatalf("post-outage recovery from nil session failed: err=%v res=%+v", err, r3)
 	}
 	cs2.Close()
 	cancel2()

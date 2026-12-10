@@ -236,38 +236,73 @@ themselves:
   validation/summary for Anexo C). Submitting directly to the Relatório Único's SOAP web services
   (`submitRFC`, `getCodes`, `getRUData`) is not wired yet.
 
-## `rud` (HTTP API, OpenAPI, MCP and CLI)
+## `rud` (local browser app, HTTP API, OpenAPI, MCP and CLI)
 
-`rud` (`github.com/opengovpt/ru/rud`) wraps the library as a local HTTP API (OpenAPI 3.1 / 3.0.3,
-8 MiB request limit), a stateless MCP server (`/mcp` with an 8 MiB request limit covering the
-JSON-RPC envelope, plus stdio `rud mcp`),
-and a terminal validator (`rud check`, exit codes `0` valid / `1` validation failed / `2` usage or
-I/O/parse error). Note that `rud/go.mod` uses a local `replace` against the library module, so run it
-from a clone of this repository; the interactive `/docs` viewer loads Stoplight Elements from
-`unpkg.com`.
+`rud` (`github.com/opengovpt/ru/rud`) wraps the library as a local browser app (`rud` / `rud app`),
+an HTTP API (OpenAPI 3.1 / 3.0.3, 8 MiB request limit), a stateless MCP server (`/mcp` + stdio
+`rud mcp`), and a terminal validator (`rud check`, exit codes `0` valid / `1` validation failed / `2`
+usage or I/O/parse error).
+
+### On your own computer
+
+Download the file for your computer from the [latest release](https://github.com/opengovpt/ru/releases)
+(once published) or build from source (`cd rud && go build .`):
+
+| Computer | File |
+| --- | --- |
+| Windows (64-bit) | `rud-windows-amd64.exe` |
+| Mac (Apple Silicon) | `rud-macos-arm64.tar.gz` |
+| Mac (Intel) | `rud-macos-amd64.tar.gz` |
+| Linux (64-bit) | `rud-linux-amd64.tar.gz` |
+
+The binaries are not code-signed: Windows SmartScreen asks for confirmation ("More info" -> "Run anyway"),
+and macOS Gatekeeper asks you to allow the app in System Settings -> Privacy & Security on the first run.
+Verify downloads against `SHA256SUMS`.
+
+Open `rud` (no arguments needed; equivalent to `rud app`):
+
+- It listens **only on this computer** (`127.0.0.1:8080`, or a free local port if busy) and opens a
+  local Portuguese page in your browser where you can drag-and-drop Anexo C XML files, see every rule
+  violation with its field path, review training hours by CNAEF area, and validate NISS numbers.
+- Everything runs locally with strict CSP (`default-src 'none'`) and zero external requests. No XML,
+  worker names, or NISS leave your computer.
+- `rud app` is meant for your own personal computer (not a shared multi-user host). It writes a
+  per-run random bearer token to `~/.config/rud/app.json` (`0600`) so `rud mcp` discovers it with
+  zero tokens or flags — and checks an HMAC proof-of-life before sending the token.
+- The page includes ready-to-copy snippets under **«Ligar uma IA neste computador»** for Claude Desktop,
+  Claude Code, and Codex (each runs `<path-to-rud> mcp`).
+- Close the terminal window or click **«Terminar o rud»** to stop cleanly and remove `app.json`.
+
+### Server, OpenAPI, MCP and CLI
+
+Note: until library `v0.1.0` is tagged, `rud/go.mod` uses a local `replace` against `..`, so run it
+from a clone of this repository. The interactive `/docs` viewer loads Stoplight Elements from `unpkg.com`.
 
 ```sh
 cd rud
 
+# Open the local browser app (default when run with no arguments)
+go run . app
+
 # Validate and summarize an existing Anexo C XML file (or '-' for stdin)
 go run . check ../anexo-c.xml
 
-# Serve HTTP API (OpenAPI) + MCP locally
+# Serve HTTP API (OpenAPI) + MCP for multi-user or network hosts (put TLS in front)
 export RUD_TOKEN=$(openssl rand -hex 24)
 go run . serve --addr 127.0.0.1:8080
 
-# Print OpenAPI 3.1 (or add --3.0 for OpenAPI 3.0.3)
-go run . openapi
+# Print OpenAPI 3.1 (or --3.0 for Postman / GPT Actions, with optional --server URL)
+go run . openapi --3.0 --server https://ru.example.com
 
-# Relay MCP over stdin/stdout for AI clients
-RUD_TOKEN=... go run . mcp --url http://127.0.0.1:8080/mcp
+# Relay MCP over stdin/stdout (finds running rud app automatically, or set RUD_TOKEN + --url)
+go run . mcp
 ```
 
 ## Resumo em português
 
-Biblioteca de código aberto, em Go, para o Anexo C (Relatório Anual da Formação Contínua) do Relatório
-Único.
+Biblioteca de código aberto, em Go, e aplicação local (`rud`) para o Anexo C (Relatório Anual da Formação Contínua) do Relatório Único.
 
+- **No seu computador (`rud`).** Abra `rud` (ou `rud app`) para abrir uma página local no navegador onde pode arrastar um ficheiro XML do Anexo C, ver todos os erros com o caminho do campo, consultar o resumo de horas por área CNAEF, validar NISS e ligar assistentes de IA (Claude Desktop, Claude Code, Codex) via MCP sem configurar tokens. Tudo corre só no seu computador.
 - **O anexo.** `AnexoC` descreve o ano de uma entidade empregadora: as ações de formação, cada uma
   descrita uma vez, e os trabalhadores, com um registo por cada ação frequentada.
 - **O ficheiro.** `Write` escreve o ficheiro XML que o launcher do Relatório Único submete e que o
@@ -285,7 +320,7 @@ Biblioteca de código aberto, em Go, para o Anexo C (Relatório Anual da Formaç
   número que é um NISS só é aceite no regime 1. A todos os ficheiros sem erros o serviço de testes
   respondeu "Erro interno.", pelo que nenhum ficou entregue. Nada foi enviado ao serviço de produção.
 
-Não usa nada além da biblioteca padrão do Go e não contacta o Relatório Único.
+A biblioteca não usa nada além da biblioteca padrão do Go e nunca contacta o Relatório Único.
 
 Projeto independente, sem ligação à Direção-Geral de Coordenação e Planeamento (DGCP), que opera o
 Relatório Único.

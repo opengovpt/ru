@@ -1,10 +1,13 @@
-// Command rud exposes Portugal's Relatório Único Anexo C (github.com/opengovpt/ru) as an HTTP API
-// (OpenAPI 3.1/3.0.3), an MCP server, and a local CLI validator.
+// Command rud exposes Portugal's Relatório Único Anexo C (github.com/opengovpt/ru) as a local browser app,
+// an HTTP API (OpenAPI 3.1/3.0.3), an MCP server, and a local CLI validator.
 //
+//	rud app      on your own computer: serve the API and open rud's page in your browser to validate
+//	             and summarize Anexo C XML files locally; running rud with no arguments does the same
 //	rud serve    serve the HTTP API and MCP endpoint (/mcp)
 //	rud openapi  print the OpenAPI document (3.1, or 3.0.3 with --3.0)
-//	rud mcp      relay a running rud's MCP tools over stdin/stdout
+//	rud mcp      relay a running rud's MCP tools over stdin/stdout (finds rud app automatically)
 //	rud check    parse, validate and summarize a Relatório Único Anexo C XML file (or '-' for stdin)
+//	rud version  print rud's version
 package main
 
 import (
@@ -40,16 +43,18 @@ func (e *exitError) Unwrap() error { return e.err }
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if len(os.Args) < 2 {
-		log.Error("usage: rud serve | openapi | mcp | check")
-		os.Exit(2)
+	// With no command (e.g. double-clicking the downloaded binary), rud runs as rud app.
+	cmd, args := "app", []string(nil)
+	if len(os.Args) > 1 {
+		cmd, args = os.Args[1], os.Args[2:]
 	}
-	cmd, args := os.Args[1], os.Args[2:]
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilAskedToEnd(context.Background())
 	defer stop()
 
 	var err error
 	switch cmd {
+	case "app":
+		err = runApp(ctx, log, args, os.Stderr)
 	case "serve":
 		err = serve(ctx, log, args)
 	case "openapi":
@@ -58,8 +63,10 @@ func main() {
 		err = stdio(ctx, args)
 	case "check":
 		err = runCheck(args)
+	case "version", "--version":
+		fmt.Printf("rud %s\n", version())
 	default:
-		err = &exitError{code: 2, err: fmt.Errorf("unknown command %q: rud serve | openapi | mcp | check", cmd)}
+		err = &exitError{code: 2, err: fmt.Errorf("unknown command %q: rud app | serve | openapi | mcp | check | version", cmd)}
 	}
 	if err != nil {
 		code := 2
@@ -70,6 +77,16 @@ func main() {
 		log.Error(err.Error())
 		os.Exit(code)
 	}
+}
+
+// untilAskedToEnd returns a context cancelled on Ctrl-C, SIGTERM, or closing the terminal window (SIGHUP).
+// Started under nohup, SIGHUP remains ignored as usual.
+func untilAskedToEnd(ctx context.Context) (context.Context, context.CancelFunc) {
+	asks := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		asks = append(asks, syscall.SIGHUP)
+	}
+	return signal.NotifyContext(ctx, asks...)
 }
 
 func validateToken(token string) error {
@@ -109,11 +126,7 @@ func isLoopbackAddr(addr string) bool {
 	if err != nil {
 		host = addr
 	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return loopback(host)
 }
 
 func serve(ctx context.Context, log *slog.Logger, args []string) error {
@@ -137,6 +150,10 @@ func serve(ctx context.Context, log *slog.Logger, args []string) error {
 	if err != nil {
 		return err
 	}
+	return serveOn(ctx, log, ln, h)
+}
+
+func serveOn(ctx context.Context, log *slog.Logger, ln net.Listener, h http.Handler) error {
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,

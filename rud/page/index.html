@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>rud · Relatório Único Anexo C</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>rud</h1>
+    <p class="subtitle">Relatório Único · Anexo C (Formação Contínua, 2025)</p>
+  </div>
+</header>
+
+<main>
+  <p id="offline" class="notice bad" role="alert" hidden>O rud não responde. Se o terminou, abra-o de novo.</p>
+
+  <section id="ended" hidden>
+    <h2>O rud está a terminar</h2>
+    <p>Deixou de correr neste computador. Pode fechar esta página.</p>
+  </section>
+
+  <section id="work">
+    <h2>Verificar ficheiro Anexo C (XML)</h2>
+    <p class="small">Tudo corre localmente, só neste computador. Nenhum ficheiro, nome ou NISS sai para a internet.</p>
+
+    <div id="dropzone" class="dropzone">
+      <p class="drop-title">Arraste um ficheiro XML do Anexo C para aqui</p>
+      <p class="small">ou escolha um ficheiro do seu computador (até 7 MiB).</p>
+      <input id="file" type="file" accept=".xml,text/xml,application/xml" hidden>
+      <button type="button" id="pick">Escolher ficheiro XML</button>
+    </div>
+
+    <p id="status" class="notice" role="status" aria-live="polite" hidden></p>
+
+    <div id="result" hidden>
+      <article class="card">
+        <div class="result-head">
+          <h3 id="filename"></h3>
+          <span id="badge" class="badge"></span>
+        </div>
+        <dl id="metrics" class="metrics"></dl>
+      </article>
+
+      <article id="problems-card" class="card" hidden>
+        <h3 id="problems-title"></h3>
+        <div class="rows">
+          <table>
+            <thead>
+              <tr><th>Campo</th><th>Problema</th></tr>
+            </thead>
+            <tbody id="problems-body"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article id="situations-card" class="card" hidden>
+        <h3>Trabalhadores por situação</h3>
+        <div class="rows">
+          <table>
+            <thead>
+              <tr><th>Código</th><th>Situação</th><th>Registos</th></tr>
+            </thead>
+            <tbody id="situations-body"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article id="areas-card" class="card" hidden>
+        <h3>Formação por área CNAEF</h3>
+        <div class="rows">
+          <table>
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Área</th>
+                <th>Ações</th>
+                <th>Horas de ação</th>
+                <th>Trabalhadores</th>
+                <th>Participações</th>
+                <th>Horas × participante</th>
+              </tr>
+            </thead>
+            <tbody id="areas-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </div>
+
+    <details id="niss-box">
+      <summary>Validar um NISS</summary>
+      <form id="niss-form" class="inline-form" autocomplete="off">
+        <label for="niss-input">Número de Identificação da Segurança Social (11 dígitos)</label>
+        <div class="row">
+          <input id="niss-input" name="niss" inputmode="numeric" maxlength="20" placeholder="ex. 11234567893" required>
+          <button type="submit">Verificar</button>
+        </div>
+        <p id="niss-result" class="notice" role="status" aria-live="polite" hidden></p>
+      </form>
+    </details>
+
+    <details id="ai">
+      <summary>Ligar uma IA neste computador</summary>
+      <p>Uma IA neste computador pode consultar as 11 tabelas oficiais do Relatório Único (CAE Rev.4, CNAEF,
+      modalidades, entidades formadoras), validar NISS e construir ou auditar ficheiros XML do Anexo C.
+      O rud nunca contacta o Relatório Único.</p>
+      <p>No <strong>Claude Desktop</strong>, em Definições, Programador, Editar configuração, junte:</p>
+      <div class="code"><pre id="desktop"></pre><button type="button" class="quiet" data-copy="desktop">Copiar</button></div>
+      <p>No <strong>Claude Code</strong>:</p>
+      <div class="code"><pre id="code"></pre><button type="button" class="quiet" data-copy="code">Copiar</button></div>
+      <p>No <strong>Codex</strong>:</p>
+      <div class="code"><pre id="codex"></pre><button type="button" class="quiet" data-copy="codex">Copiar</button></div>
+      <p>Noutro cliente MCP que arranque programas, o comando é o caminho acima e o argumento é
+      <code>mcp</code>. O rud tem de estar aberto antes de a IA se ligar.</p>
+      <p class="small">A IA de um fornecedor vê o que as ferramentas devolvem, incluindo nomes e NISS dos
+      trabalhadores. Antes de a ligar, confirme que as regras de proteção de dados da entidade o permitem.</p>
+    </details>
+  </section>
+</main>
+
+<footer>
+  <span id="version"></span>
+  <span>Projeto independente, sem ligação à DGCP nem ao Relatório Único.</span>
+  <button type="button" id="quit" class="quiet">Terminar o rud</button>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
