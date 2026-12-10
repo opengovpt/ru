@@ -270,7 +270,7 @@ containers should pass an explicit subcommand such as `rud check` or `rud serve`
   XML, worker names, or NISS leave your computer.
 - `rud app` is meant for your own personal computer (not a shared multi-user host). It writes a
   per-run random bearer token to `rud/app.json` inside your OS user configuration directory
-  (`~/.config/rud/app.json` on Linux, `~/Library/Application Support/rud/app.json` on macOS,
+  (`$XDG_CONFIG_HOME/rud/app.json` or `~/.config/rud/app.json` on Linux, `~/Library/Application Support/rud/app.json` on macOS,
   `%AppData%\rud\app.json` on Windows; mode `0600` on Unix) so `rud mcp` discovers it with zero
   tokens or flags — checking an HMAC proof-of-life before sending the token.
 - The page includes ready-to-copy snippets under **«Ligar uma IA neste computador»** for Claude Desktop,

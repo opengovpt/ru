@@ -17,11 +17,13 @@ const SITUATIONS = {
   '08': 'Outra situação (não frequência)',
 };
 
+// Keep headroom under rud's 12 MiB JSON app body limit for JSON string escaping (tabs/CRLF).
 const MAX_XML_BYTES = 7 * 1024 * 1024;
+const MAX_APP_JSON_BYTES = 12 * 1024 * 1024;
 let ended = false;
 
 function quoted(path) {
-  if (/^[\w/.:\\-]+$/.test(path)) return path;
+  if (/^[\w/.:-]+$/.test(path) || /^([A-Za-z]:\\|\\\\)[\w\\/.:-]+$/.test(path)) return path;
   if (/^[A-Za-z]:\\/.test(path) || path.startsWith('\\\\')) return '"' + path + '"';
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
@@ -171,12 +173,19 @@ async function handleFile(file) {
     setStatus('O ficheiro não está codificado em UTF-8 válido. Converta o XML para UTF-8 antes de o verificar.', 'bad');
     return;
   }
+  if (new Blob([JSON.stringify({xml})]).size > MAX_APP_JSON_BYTES) {
+    $('result').hidden = true;
+    setStatus('O ficheiro ultrapassa o limite de envio da página. Para ficheiros maiores, use «rud check ficheiro.xml».', 'bad');
+    return;
+  }
   try {
     const r = await appPost('/app/anexoc/inspect', {xml});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       $('result').hidden = true;
-      setStatus(j.detail || 'Não foi possível ler o ficheiro XML (erro ' + r.status + ').', 'bad');
+      setStatus(r.status === 413
+        ? 'O ficheiro ultrapassa o limite da página. Use «rud check ficheiro.xml».'
+        : (j.detail || 'Não foi possível ler o ficheiro XML (erro ' + r.status + ').'), 'bad');
       return;
     }
     setStatus('', '');

@@ -496,7 +496,7 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		body string
 	}{
 		{"malformed JSON", `{"jsonrpc":"2.0", Zacarias 19876543218`},
-		{"non-string tools/call name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":123,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"non-string tools/call name", `{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/call","params":{"name":123,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
 		{"duplicate case-folded Method key", `{"jsonrpc":"2.0","id":1,"method":"tools/call","Method":"ping","params":{"name":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
 		{"malformed _meta inside params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","_meta":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
 		{"string initialize params", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":"Zacarias 19876543218"}`},
@@ -513,11 +513,50 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 		badMCPBody, _ := io.ReadAll(badMCPResp.Body)
 		badMCPResp.Body.Close()
+		if badMCPResp.StatusCode < 400 && !bytes.Contains(badMCPBody, []byte(`"error"`)) && !bytes.Contains(badMCPBody, []byte(`"isError":true`)) {
+			t.Errorf("%s expected HTTP 4xx, JSON-RPC error, or MCP isError, got HTTP %d: %s", tc.name, badMCPResp.StatusCode, badMCPBody)
+		}
+		if tc.name == "non-string tools/call name" && !bytes.Contains(badMCPBody, []byte(`9007199254740993`)) {
+			t.Errorf("64-bit JSON-RPC id was rounded: %s", badMCPBody)
+		}
 		for _, secret := range []string{"Zacarias", "19876543218"} {
 			if strings.Contains(string(badMCPBody), secret) {
 				t.Errorf("%s leaked %q (HTTP %d): %s", tc.name, secret, badMCPResp.StatusCode, badMCPBody)
 			}
 		}
+	}
+
+	// Verify SSE streaming (subscriptions/listen) flushes immediately without hanging.
+	listenCtx, listenCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer listenCancel()
+	listenReq, _ := http.NewRequestWithContext(listenCtx, http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen"}`))
+	listenReq.Header.Set("Content-Type", "application/json")
+	listenReq.Header.Set("Accept", "application/json, text/event-stream")
+	listenReq.Header.Set("Authorization", "Bearer "+testToken)
+	listenResp, err := http.DefaultClient.Do(listenReq)
+	if err != nil {
+		t.Fatalf("subscriptions/listen hung or failed: %v", err)
+	}
+	listenCancel()
+	listenResp.Body.Close()
+
+	// Verify 4xx JSON-RPC protocol negotiation (-32022) preserves data.supported while dropping caller-controlled data.requested.
+	discReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":8,"method":"server/discover"}`))
+	discReq.Header.Set("Content-Type", "application/json")
+	discReq.Header.Set("Accept", "application/json, text/event-stream")
+	discReq.Header.Set("Mcp-Protocol-Version", "9999-Zacarias-19876543218")
+	discReq.Header.Set("Authorization", "Bearer "+testToken)
+	discResp, err := http.DefaultClient.Do(discReq)
+	if err != nil {
+		t.Fatalf("server/discover: %v", err)
+	}
+	discBody, _ := io.ReadAll(discResp.Body)
+	discResp.Body.Close()
+	if strings.Contains(string(discBody), "Zacarias") || strings.Contains(string(discBody), "19876543218") {
+		t.Errorf("server/discover leaked requested version: %s", discBody)
+	}
+	if strings.Contains(string(discBody), "-32022") && !strings.Contains(string(discBody), `"supported"`) {
+		t.Errorf("server/discover -32022 dropped data.supported: %s", discBody)
 	}
 	cs.Close()
 	cancel()
