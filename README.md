@@ -232,9 +232,36 @@ themselves:
   follows it.
 - Reference year 2025 only. Another year needs that year's schemas, rules and tables.
 - Anexo C only. The Relatório Único has six other annexes.
-- There is no service yet. The Relatório Único offers web services to read an employer's data and
-  code tables and to submit an annex; a program for them, as
-  [sigod](https://github.com/opengovpt/sigo) is for SIGO, is the next step.
+- `rud` runs locally (OpenAPI and MCP build/parse/validate/summarize, plus CLI `rud check`
+  validation/summary for Anexo C). Submitting directly to the Relatório Único's SOAP web services
+  (`submitRFC`, `getCodes`, `getRUData`) is not wired yet.
+
+## `rud` (HTTP API, OpenAPI, MCP and CLI)
+
+`rud` (`github.com/opengovpt/ru/rud`) wraps the library as a local HTTP API (OpenAPI 3.1 / 3.0.3,
+8 MiB request limit), a stateless MCP server (`/mcp` with an 8 MiB request limit covering the
+JSON-RPC envelope, plus stdio `rud mcp`),
+and a terminal validator (`rud check`, exit codes `0` valid / `1` validation failed / `2` usage or
+I/O/parse error). Note that `rud/go.mod` uses a local `replace` against the library module, so run it
+from a clone of this repository; the interactive `/docs` viewer loads Stoplight Elements from
+`unpkg.com`.
+
+```sh
+cd rud
+
+# Validate and summarize an existing Anexo C XML file (or '-' for stdin)
+go run . check ../anexo-c.xml
+
+# Serve HTTP API (OpenAPI) + MCP locally
+export RUD_TOKEN=$(openssl rand -hex 24)
+go run . serve --addr 127.0.0.1:8080
+
+# Print OpenAPI 3.1 (or add --3.0 for OpenAPI 3.0.3)
+go run . openapi
+
+# Relay MCP over stdin/stdout for AI clients
+RUD_TOKEN=... go run . mcp --url http://127.0.0.1:8080/mcp
+```
 
 ## Resumo em português
 
