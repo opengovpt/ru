@@ -245,8 +245,8 @@ usage or I/O/parse error).
 
 ### On your own computer
 
-Download the file for your computer from the [latest release](https://github.com/opengovpt/ru/releases)
-(once published) or build from source (`cd rud && go build .`):
+Download the file for your computer from the [latest release](https://github.com/opengovpt/ru/releases/latest)
+or install with Go (`go install github.com/opengovpt/ru/rud@latest`):
 
 | Computer | File |
 | --- | --- |
@@ -280,8 +280,8 @@ containers should pass an explicit subcommand such as `rud check` or `rud serve`
 
 ### Server, OpenAPI, MCP and CLI
 
-Note: until library `v0.1.0` is tagged, `rud/go.mod` uses a local `replace` against `..`, so run it
-from a clone of this repository. The interactive `/docs` viewer loads Stoplight Elements from `unpkg.com`.
+Install with `go install github.com/opengovpt/ru/rud@latest` or run from a clone of this repository.
+The interactive `/docs` viewer loads Stoplight Elements from `unpkg.com`.
 
 ```sh
 cd rud
