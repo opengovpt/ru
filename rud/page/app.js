@@ -17,13 +17,12 @@ const SITUATIONS = {
   '08': 'Outra situação (não frequência)',
 };
 
-// Keep headroom under rud's 8 MiB JSON body limit for JSON string escaping.
 const MAX_XML_BYTES = 7 * 1024 * 1024;
 let ended = false;
 
 function quoted(path) {
   if (/^[\w/.:\\-]+$/.test(path)) return path;
-  if (path.includes('\\')) return '"' + path + '"';
+  if (/^[A-Za-z]:\\/.test(path) || path.startsWith('\\\\')) return '"' + path + '"';
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
@@ -163,8 +162,16 @@ async function handleFile(file) {
     return;
   }
   setStatus('A verificar ' + file.name + '…', '');
+  let xml;
   try {
-    const xml = await file.text();
+    const raw = new Uint8Array(await file.arrayBuffer());
+    xml = new TextDecoder('utf-8', {fatal: true}).decode(raw);
+  } catch (e) {
+    $('result').hidden = true;
+    setStatus('O ficheiro não está codificado em UTF-8 válido. Converta o XML para UTF-8 antes de o verificar.', 'bad');
+    return;
+  }
+  try {
     const r = await appPost('/app/anexoc/inspect', {xml});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {

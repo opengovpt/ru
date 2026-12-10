@@ -251,6 +251,8 @@ func decodeAppJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any)
 	return true
 }
 
+const appInspectMaxBody = 12 << 20
+
 func (a *app) inspectAnexoC(w http.ResponseWriter, r *http.Request) {
 	if !a.requireAppJSON(w, r) {
 		return
@@ -258,7 +260,11 @@ func (a *app) inspectAnexoC(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		XML string `json:"xml"`
 	}
-	if !decodeAppJSON(w, r, maxBody, &in) {
+	if !decodeAppJSON(w, r, appInspectMaxBody, &in) {
+		return
+	}
+	if len(in.XML) > maxBody {
+		answer(w, http.StatusRequestEntityTooLarge, appError{Detail: "Anexo C XML exceeds 8 MiB limit"})
 		return
 	}
 	if strings.TrimSpace(in.XML) == "" {

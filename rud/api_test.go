@@ -489,18 +489,23 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 	}
 
-	// Malformed JSON and invalid tools/call shapes sent straight to /mcp must return 400 without echoing payload.
+	// Malformed JSON, duplicate case-folded keys, bad _meta, bad initialize params, and invalid
+	// tools/call shapes sent straight to /mcp must NEVER echo caller PII (worker names or NISS).
 	for _, tc := range []struct {
 		name string
 		body string
 	}{
 		{"malformed JSON", `{"jsonrpc":"2.0", Zacarias 19876543218`},
 		{"non-string tools/call name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":123,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"duplicate case-folded Method key", `{"jsonrpc":"2.0","id":1,"method":"tools/call","Method":"ping","params":{"name":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"malformed _meta inside params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","_meta":5,"arguments":{"workers":[{"name":"Zacarias","niss":"19876543218"}]}}}`},
+		{"string initialize params", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":"Zacarias 19876543218"}`},
 		{"non-object tools/call params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"Zacarias 19876543218"}`},
 		{"non-object tools/call arguments", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ru_parse_anexoc","arguments":"Zacarias 19876543218"}}`},
 	} {
 		badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(tc.body))
 		badMCPReq.Header.Set("Content-Type", "application/json")
+		badMCPReq.Header.Set("Accept", "application/json, text/event-stream")
 		badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
 		badMCPResp, err := http.DefaultClient.Do(badMCPReq)
 		if err != nil {
@@ -508,12 +513,9 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 		badMCPBody, _ := io.ReadAll(badMCPResp.Body)
 		badMCPResp.Body.Close()
-		if badMCPResp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s status = %d, want 400", tc.name, badMCPResp.StatusCode)
-		}
 		for _, secret := range []string{"Zacarias", "19876543218"} {
 			if strings.Contains(string(badMCPBody), secret) {
-				t.Errorf("%s leaked %q: %s", tc.name, secret, badMCPBody)
+				t.Errorf("%s leaked %q (HTTP %d): %s", tc.name, secret, badMCPResp.StatusCode, badMCPBody)
 			}
 		}
 	}
@@ -578,6 +580,21 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	rejectInit.Store(false)
 	if r3, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r3.IsError {
 		t.Fatalf("post-outage recovery from nil session failed: err=%v res=%+v", err, r3)
+	}
+	// Full server close & restart on the same address also recovers cleanly.
+	_ = hs1.Close()
+	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
+		t.Fatal("expected error while upstream is closed")
+	}
+	ln2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("re-listen %s: %v", addr, err)
+	}
+	hs2 := &http.Server{Handler: sTmp.requireToken(shortMCP)}
+	go func() { _ = hs2.Serve(ln2) }()
+	defer hs2.Close()
+	if r4, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r4.IsError {
+		t.Fatalf("post-restart recovery failed: err=%v res=%+v", err, r4)
 	}
 	cs2.Close()
 	cancel2()

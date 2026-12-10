@@ -16,7 +16,9 @@ import (
 )
 
 // stdio relays a running rud's MCP tools over stdin and stdout for AI clients that start tools as programs.
-// Given neither RUD_TOKEN nor --url, it finds rud app running on this computer via its ~/.config/rud/app.json note.
+// Given neither RUD_TOKEN nor --url, it finds rud app running on this computer via the app.json note in
+// os.UserConfigDir() (e.g. ~/.config/rud/app.json on Linux, ~/Library/Application Support/rud/app.json on macOS,
+// %AppData%\rud\app.json on Windows).
 func stdio(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	address := fs.String("url", "http://127.0.0.1:8080/mcp", "the running rud's MCP address")
@@ -191,10 +193,16 @@ type toRud struct {
 func (t toRud) RoundTrip(r *http.Request) (*http.Response, error) {
 	n, err := t.find(r.Context())
 	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
 		return nil, err
 	}
 	u, err := url.Parse(n.URL)
 	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
 		return nil, err
 	}
 	r = r.Clone(r.Context())

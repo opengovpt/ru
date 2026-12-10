@@ -259,18 +259,23 @@ The binaries are not code-signed: Windows SmartScreen asks for confirmation ("Mo
 and macOS Gatekeeper asks you to allow the app in System Settings -> Privacy & Security on the first run.
 Verify downloads against `SHA256SUMS`.
 
-Open `rud` (no arguments needed; equivalent to `rud app`):
+Open `rud` (running `rud` with no arguments starts `rud app` and opens your browser; scripts and
+containers should pass an explicit subcommand such as `rud check` or `rud serve`):
 
 - It listens **only on this computer** (`127.0.0.1:8080`, or a free local port if busy) and opens a
   local Portuguese page in your browser where you can drag-and-drop Anexo C XML files, see every rule
   violation with its field path, review training hours by CNAEF area, and validate NISS numbers.
-- Everything runs locally with strict CSP (`default-src 'none'`) and zero external requests. No XML,
-  worker names, or NISS leave your computer.
+- The local page itself runs with strict CSP (`default-src 'none'`) and makes zero external requests
+  (if you manually open `/docs`, that OpenAPI viewer loads Stoplight Elements from `unpkg.com`). No
+  XML, worker names, or NISS leave your computer.
 - `rud app` is meant for your own personal computer (not a shared multi-user host). It writes a
-  per-run random bearer token to `~/.config/rud/app.json` (`0600`) so `rud mcp` discovers it with
-  zero tokens or flags — and checks an HMAC proof-of-life before sending the token.
+  per-run random bearer token to `rud/app.json` inside your OS user configuration directory
+  (`~/.config/rud/app.json` on Linux, `~/Library/Application Support/rud/app.json` on macOS,
+  `%AppData%\rud\app.json` on Windows; mode `0600` on Unix) so `rud mcp` discovers it with zero
+  tokens or flags — checking an HMAC proof-of-life before sending the token.
 - The page includes ready-to-copy snippets under **«Ligar uma IA neste computador»** for Claude Desktop,
-  Claude Code, and Codex (each runs `<path-to-rud> mcp`).
+  Claude Code, and Codex (each runs `<path-to-rud> mcp`). If building from source, copy snippets from
+  a built binary (`go build .`) rather than `go run . app` whose temporary binary path disappears on exit.
 - Close the terminal window or click **«Terminar o rud»** to stop cleanly and remove `app.json`.
 
 ### Server, OpenAPI, MCP and CLI
