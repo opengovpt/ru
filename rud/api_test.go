@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -526,41 +527,83 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		}
 	}
 
-	// Verify SSE streaming (subscriptions/listen) flushes immediately without hanging.
+	cs.Close()
+	cancel()
+	<-relayDone
+
+	// Verify real SEP-2575 (2026-07-28) SSE streaming (subscriptions/listen) commits headers and
+	// flushes notifications/subscriptions/acknowledged immediately without hanging.
+	const sepMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
 	listenCtx, listenCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer listenCancel()
-	listenReq, _ := http.NewRequestWithContext(listenCtx, http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen"}`))
+	listenReq, _ := http.NewRequestWithContext(listenCtx, http.MethodPost, srv.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{`+sepMeta+`,"notifications":{"toolsListChanged":true}}}`))
 	listenReq.Header.Set("Content-Type", "application/json")
 	listenReq.Header.Set("Accept", "application/json, text/event-stream")
 	listenReq.Header.Set("Authorization", "Bearer "+testToken)
+	listenReq.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	listenReq.Header.Set("Mcp-Method", "subscriptions/listen")
 	listenResp, err := http.DefaultClient.Do(listenReq)
 	if err != nil {
 		t.Fatalf("subscriptions/listen hung or failed: %v", err)
 	}
+	if listenResp.StatusCode != http.StatusOK || !strings.HasPrefix(listenResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("listen: want 200 text/event-stream, got %d %q", listenResp.StatusCode, listenResp.Header.Get("Content-Type"))
+	}
+	sc := bufio.NewScanner(listenResp.Body)
+	acked := false
+	for sc.Scan() {
+		if strings.Contains(sc.Text(), "notifications/subscriptions/acknowledged") {
+			acked = true
+			break
+		}
+	}
+	if !acked {
+		t.Fatalf("listen: acknowledged event not flushed before deadline: %v", sc.Err())
+	}
 	listenCancel()
 	listenResp.Body.Close()
 
-	// Verify 4xx JSON-RPC protocol negotiation (-32022) preserves data.supported while dropping caller-controlled data.requested.
-	discReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":8,"method":"server/discover"}`))
+	// Verify 4xx JSON-RPC protocol negotiation (-32022) stays 400 application/json with 64-bit id
+	// and data.supported intact while dropping caller-controlled data.requested and PII.
+	badVer := "2099-Zacarias-19876543218"
+	discReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+badVer+`"}}}`))
 	discReq.Header.Set("Content-Type", "application/json")
 	discReq.Header.Set("Accept", "application/json, text/event-stream")
-	discReq.Header.Set("Mcp-Protocol-Version", "9999-Zacarias-19876543218")
+	discReq.Header.Set("Mcp-Protocol-Version", badVer)
+	discReq.Header.Set("Mcp-Method", "tools/list")
 	discReq.Header.Set("Authorization", "Bearer "+testToken)
 	discResp, err := http.DefaultClient.Do(discReq)
 	if err != nil {
-		t.Fatalf("server/discover: %v", err)
+		t.Fatalf("-32022 request: %v", err)
 	}
 	discBody, _ := io.ReadAll(discResp.Body)
 	discResp.Body.Close()
+	if discResp.StatusCode != http.StatusBadRequest || !strings.HasPrefix(discResp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("-32022: want 400 application/json, got %d %q: %s", discResp.StatusCode, discResp.Header.Get("Content-Type"), discBody)
+	}
 	if strings.Contains(string(discBody), "Zacarias") || strings.Contains(string(discBody), "19876543218") {
-		t.Errorf("server/discover leaked requested version: %s", discBody)
+		t.Fatalf("-32022 leaked requested version: %s", discBody)
 	}
-	if strings.Contains(string(discBody), "-32022") && !strings.Contains(string(discBody), `"supported"`) {
-		t.Errorf("server/discover -32022 dropped data.supported: %s", discBody)
+	if !strings.Contains(string(discBody), `"id":9007199254740993`) {
+		t.Fatalf("-32022 lost 64-bit id: %s", discBody)
 	}
-	cs.Close()
-	cancel()
-	<-relayDone
+	var negMsg struct {
+		Error struct {
+			Code int                        `json:"code"`
+			Data map[string]json.RawMessage `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(discBody, &negMsg); err != nil || negMsg.Error.Code != -32022 {
+		t.Fatalf("-32022 bad JSON-RPC error: err=%v body=%s", err, discBody)
+	}
+	if _, ok := negMsg.Error.Data["supported"]; !ok {
+		t.Fatalf("-32022 dropped data.supported: %s", discBody)
+	}
+	if _, ok := negMsg.Error.Data["requested"]; ok {
+		t.Fatalf("-32022 kept data.requested: %s", discBody)
+	}
 
 	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects that
 	//    leave cs == nil, then recovers once upstream accepts initialize again (no nil-pointer panic).

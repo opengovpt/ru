@@ -29,6 +29,7 @@ function quoted(path) {
 }
 
 async function appPost(path, payload) {
+  const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
   return fetch(path, {
     method: 'POST',
     headers: {
@@ -36,7 +37,7 @@ async function appPost(path, payload) {
       'X-Rud-App': '1',
     },
     cache: 'no-store',
-    body: JSON.stringify(payload),
+    body: raw,
   });
 }
 
@@ -173,13 +174,14 @@ async function handleFile(file) {
     setStatus('O ficheiro não está codificado em UTF-8 válido. Converta o XML para UTF-8 antes de o verificar.', 'bad');
     return;
   }
-  if (new Blob([JSON.stringify({xml})]).size > MAX_APP_JSON_BYTES) {
+  const encoded = JSON.stringify({xml});
+  if (new Blob([encoded]).size > MAX_APP_JSON_BYTES) {
     $('result').hidden = true;
     setStatus('O ficheiro ultrapassa o limite de envio da página. Para ficheiros maiores, use «rud check ficheiro.xml».', 'bad');
     return;
   }
   try {
-    const r = await appPost('/app/anexoc/inspect', {xml});
+    const r = await appPost('/app/anexoc/inspect', encoded);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       $('result').hidden = true;
