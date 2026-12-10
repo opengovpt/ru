@@ -119,6 +119,13 @@ func relay(ctx context.Context, endpoint, token string, t mcp.Transport) error {
 		}
 		server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			cur := getSession()
+			if cur == nil {
+				var rerr error
+				cur, rerr = reconnect(ctx, nil)
+				if rerr != nil {
+					return nil, rerr
+				}
+			}
 			res, err := cur.CallTool(ctx, &mcp.CallToolParams{Name: req.Params.Name, Arguments: req.Params.Arguments})
 			if err != nil && shouldReconnectRelay(err) {
 				next, rerr := reconnect(ctx, cur)

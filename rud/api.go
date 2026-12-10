@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -49,7 +51,9 @@ func init() {
 			if errors.As(e, &d) {
 				d.Value = nil
 				if d.Message == "unexpected property" {
-					d.Location = sanitizeUnexpectedPropLocation(d.Location)
+					// Always use a fixed location so attacker-controlled keys (including
+					// dotted or bracket-indexed keys like "workers[19876543218]") are never echoed.
+					d.Location = "body"
 				} else if isJSONDecodeError(d.Message) {
 					d.Message = "invalid JSON input"
 				}
@@ -62,44 +66,6 @@ func init() {
 		}
 		return newError(status, msg, errs...)
 	}
-}
-
-func isKnownContainerSeg(seg string) bool {
-	base := seg
-	if i := strings.IndexByte(seg, '['); i >= 0 {
-		if !strings.HasSuffix(seg, "]") || i+2 > len(seg)-1 {
-			return false
-		}
-		idx := seg[i+1 : len(seg)-1]
-		for j := 0; j < len(idx); j++ {
-			if idx[j] < '0' || idx[j] > '9' {
-				return false
-			}
-		}
-		base = seg[:i]
-	}
-	switch base {
-	case "body", "application", "trainings", "workers", "records":
-		return true
-	}
-	return false
-}
-
-// sanitizeUnexpectedPropLocation keeps only known schema container segments so dotted
-// attacker property keys (e.g. "Zacarias.Quintela.19876543218") are never echoed.
-func sanitizeUnexpectedPropLocation(loc string) string {
-	if loc == "" {
-		return ""
-	}
-	parts := strings.Split(loc, ".")
-	var safe []string
-	for _, p := range parts {
-		if !isKnownContainerSeg(p) {
-			break
-		}
-		safe = append(safe, p)
-	}
-	return strings.Join(safe, ".")
 }
 
 func isJSONDecodeError(s string) bool {
@@ -147,7 +113,7 @@ func newService(token string, log *slog.Logger) (*service, http.Handler) {
 		Stateless:           true,
 		MaxRequestBodyBytes: maxBody,
 	})
-	mux.Handle("/mcp", s.requireToken(mcpHandler))
+	mux.Handle("/mcp", s.requireToken(validateMCPJSONBody(mcpHandler)))
 
 	return s, s.logging(mux)
 }
@@ -163,6 +129,28 @@ func (s *service) authMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	next(ctx)
+}
+
+func validateMCPJSONBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Body != nil {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+			if err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			if int64(len(raw)) > maxBody {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			if !json.Valid(raw) {
+				http.Error(w, "invalid JSON-RPC request", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *service) requireToken(next http.Handler) http.Handler {
@@ -270,7 +258,18 @@ func add[I, O any](s *service, op huma.Operation, run func(context.Context, *I) 
 		res := &huma.ValidateResult{}
 		huma.Validate(reg, rules, huma.NewPathBuffer(make([]byte, 0, 128), 0), huma.ModeWriteToServer, raw, res)
 		if len(res.Errors) > 0 {
-			return toolError(huma.Error422UnprocessableEntity("validation failed", res.Errors...)), nil
+			se := huma.Error422UnprocessableEntity("validation failed", res.Errors...)
+			// Over MCP, tool arguments are the root object (no HTTP "body" wrapper), so clear
+			// the fixed "body" location placed on unexpected properties by huma.NewError.
+			var m *huma.ErrorModel
+			if errors.As(se, &m) {
+				for _, d := range m.Errors {
+					if d != nil && d.Message == "unexpected property" {
+						d.Location = ""
+					}
+				}
+			}
+			return toolError(se), nil
 		}
 		if err := json.Unmarshal(args, target); err != nil {
 			return toolError(huma.Error400BadRequest("the arguments do not fit the tool's input")), nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -428,7 +429,11 @@ func TestRound2AdversarialFixes(t *testing.T) {
 		body string
 	}{
 		{"top-level-dotted", "/v1/anexoc/parse", `{"xml":"<x/>","Zacarias.Quintela.19876543218":1}`},
+		{"top-level-bracket-niss", "/v1/anexoc/parse", `{"xml":"<x/>","workers[19876543218]":1}`},
+		{"top-level-body-prefix", "/v1/anexoc/parse", `{"xml":"<x/>","body.Zacarias.19876543218":1}`},
 		{"nested-worker-dotted", "/v1/anexoc/build", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":501442600,"name":"Co","hadWorkers":true,"cae":"62010","trainings":[],"workers":[{"scheme":1,"niss":"11234567892","name":"A","situation":"01","Quintela.19876543218.x":1}]}`},
+		{"nested-records-bracket-niss", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":501442600,"name":"Co","hadWorkers":true,"cae":"62010","trainings":[],"workers":[{"scheme":1,"niss":"11234567892","name":"A","situation":"01","records[19876543218]":1}]}`},
+		{"nested-trainings-bracket-niss", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600","trainings[19876543218]":1},"year":2025,"entity":501442600,"name":"Co","hadWorkers":false,"cae":"62010","trainings":[],"workers":[]}`},
 		{"validate-worker-dotted", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":501442600,"name":"Co","hadWorkers":true,"cae":"62010","trainings":[],"workers":[{"scheme":1,"niss":"11234567892","name":"A","situation":"01","Zacarias.19876543218":1}]}`},
 		{"float-entity-overflow", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":19876543218.0,"name":"Co","hadWorkers":false,"cae":"62010","trainings":[],"workers":[]}`},
 		{"exp-entity-overflow", "/v1/anexoc/build", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":1e30,"name":"Co","hadWorkers":false,"cae":"62010","trainings":[],"workers":[]}`},
@@ -463,37 +468,72 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect relay: %v", err)
 	}
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "ru_parse_anexoc",
-		Arguments: map[string]any{"xml": "<x/>", "Zacarias.Quintela.19876543218": 1},
-	})
-	if err != nil || !res.IsError {
-		t.Fatalf("expected MCP error for dotted unknown prop, got err=%v res=%+v", err, res)
+	for _, mcpArgs := range []map[string]any{
+		{"xml": "<x/>", "Zacarias.Quintela.19876543218": 1},
+		{"xml": "<x/>", "workers[19876543218]": 1},
+		{"xml": "<x/>", "body.Zacarias.19876543218": 1},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "ru_parse_anexoc",
+			Arguments: mcpArgs,
+		})
+		if err != nil || !res.IsError {
+			t.Fatalf("expected MCP error for %v, got err=%v res=%+v", mcpArgs, err, res)
+		}
+		outText := res.Content[0].(*mcp.TextContent).Text
+		for _, secret := range []string{"Zacarias", "Quintela", "19876543218", `"location":"body"`} {
+			if strings.Contains(outText, secret) {
+				t.Errorf("MCP unexpected prop %v leaked %q: %s", mcpArgs, secret, outText)
+			}
+		}
 	}
-	outText := res.Content[0].(*mcp.TextContent).Text
-	for _, secret := range []string{"Zacarias", "Quintela", "19876543218", `"location":"body"`} {
-		if strings.Contains(outText, secret) {
-			t.Errorf("MCP dotted unknown prop leaked %q: %s", secret, outText)
+
+	// Malformed JSON sent straight to /mcp must return 400 without echoing payload.
+	badMCPReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0", Zacarias 19876543218`))
+	badMCPReq.Header.Set("Content-Type", "application/json")
+	badMCPReq.Header.Set("Authorization", "Bearer "+testToken)
+	badMCPResp, err := http.DefaultClient.Do(badMCPReq)
+	if err != nil {
+		t.Fatalf("malformed /mcp POST: %v", err)
+	}
+	badMCPBody, _ := io.ReadAll(badMCPResp.Body)
+	badMCPResp.Body.Close()
+	if badMCPResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("malformed /mcp POST status = %d, want 400", badMCPResp.StatusCode)
+	}
+	for _, secret := range []string{"Zacarias", "19876543218"} {
+		if strings.Contains(string(badMCPBody), secret) {
+			t.Errorf("malformed /mcp POST leaked %q: %s", secret, badMCPBody)
 		}
 	}
 	cs.Close()
 	cancel()
 	<-relayDone
 
-	// 2. Relay transparently reconnects if an upstream stateful MCP server expires the session.
-	s2, _ := newService(testToken, slog.New(slog.DiscardHandler))
-	shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s2.mcp }, &mcp.StreamableHTTPOptions{
-		MaxRequestBodyBytes: maxBody,
-		SessionTimeout:      150 * time.Millisecond,
-	})
-	expSrv := httptest.NewServer(s2.requireToken(shortMCP))
-	defer expSrv.Close()
+	// 2. Relay transparently reconnects after session expiry AND survives failed reconnects while
+	//    upstream is completely down, then recovers once upstream returns (no nil-pointer panic).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	startStateful := func(l net.Listener) *http.Server {
+		sTmp, _ := newService(testToken, slog.New(slog.DiscardHandler))
+		shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sTmp.mcp }, &mcp.StreamableHTTPOptions{
+			MaxRequestBodyBytes: maxBody,
+			SessionTimeout:      150 * time.Millisecond,
+		})
+		hs := &http.Server{Handler: sTmp.requireToken(shortMCP)}
+		go func() { _ = hs.Serve(l) }()
+		return hs
+	}
+	hs1 := startStateful(ln)
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	cTrans2, sTrans2 := mcp.NewInMemoryTransports()
 	relayDone2 := make(chan error, 1)
-	go func() { relayDone2 <- relay(ctx2, expSrv.URL, testToken, sTrans2) }()
+	go func() { relayDone2 <- relay(ctx2, "http://"+addr, testToken, sTrans2) }()
 	c2 := mcp.NewClient(&mcp.Implementation{Name: "r2-reconnect", Version: "0"}, nil)
 	cs2, err := c2.Connect(ctx2, cTrans2, nil)
 	if err != nil {
@@ -502,10 +542,28 @@ func TestRound2AdversarialFixes(t *testing.T) {
 	if r1, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r1.IsError {
 		t.Fatalf("initial call failed: err=%v res=%+v", err, r1)
 	}
-	// Let the 150ms upstream session expire completely.
-	time.Sleep(350 * time.Millisecond)
+	// Let the 150ms upstream session expire completely -> reconnect succeeds.
+	time.Sleep(300 * time.Millisecond)
 	if r2, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r2.IsError {
 		t.Fatalf("post-expiry relay call did not recover: err=%v res=%+v", err, r2)
+	}
+	// Now shut upstream completely down; two calls fail without panicking the relay.
+	_ = hs1.Close()
+	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
+		t.Fatal("expected error while upstream is down (call 1)")
+	}
+	if _, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err == nil {
+		t.Fatal("expected error while upstream is down (call 2, nil session guard)")
+	}
+	// Bring upstream back on the same address -> relay reconnects from nil session and succeeds.
+	ln2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("re-listen %s: %v", addr, err)
+	}
+	hs2 := startStateful(ln2)
+	defer hs2.Close()
+	if r3, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r3.IsError {
+		t.Fatalf("post-outage recovery call failed: err=%v res=%+v", err, r3)
 	}
 	cs2.Close()
 	cancel2()
