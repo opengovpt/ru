@@ -81,12 +81,27 @@ func validateToken(token string) error {
 	}
 	distinct := map[rune]struct{}{}
 	for _, r := range token {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("RUD_TOKEN must not contain control characters")
+		}
 		distinct[r] = struct{}{}
 	}
-	if len(distinct) < 6 {
+	if len(distinct) < 8 || isPeriodicToken(token) {
 		return errors.New("RUD_TOKEN is too weak (use openssl rand -hex 24)")
 	}
 	return nil
+}
+
+func isPeriodicToken(s string) bool {
+	for p := 1; p <= len(s)/2 && p <= 8; p++ {
+		if len(s)%p != 0 {
+			continue
+		}
+		if strings.Repeat(s[:p], len(s)/p) == s {
+			return true
+		}
+	}
+	return false
 }
 
 func isLoopbackAddr(addr string) bool {

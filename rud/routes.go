@@ -255,9 +255,8 @@ func summarizeAnexoC(a ru.AnexoC) AnexoCSummary {
 		ah.ActionHours += t.Hours
 	}
 	for _, w := range a.Workers {
-		niss := strings.TrimSpace(w.NISS)
-		if niss != "" {
-			distinct[niss] = true
+		if w.NISS != "" {
+			distinct[w.NISS] = true
 		}
 		s.BySituation[w.Situation]++
 		for _, r := range w.Records {
@@ -268,8 +267,8 @@ func summarizeAnexoC(a ru.AnexoC) AnexoCSummary {
 				if ah := areaMap[t.Area]; ah != nil {
 					ah.AttendanceRecords++
 					ah.ParticipantHours += t.Hours
-					if niss != "" {
-						areaWorkers[t.Area][niss] = true
+					if w.NISS != "" {
+						areaWorkers[t.Area][w.NISS] = true
 					}
 				}
 			}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -412,5 +413,121 @@ func TestOpenAPIGeneration(t *testing.T) {
 	}
 	if b, err := s.api.OpenAPI().Downgrade(); err != nil || !strings.Contains(string(b), `"3.0.3"`) {
 		t.Fatalf("OpenAPI 3.0.3 failed: %v", err)
+	}
+}
+
+func TestRound2AdversarialFixes(t *testing.T) {
+	_, h := newService(testToken, slog.New(slog.DiscardHandler))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// 1. Dotted unknown JSON property names must NEVER echo worker names or NISS over HTTP or MCP.
+	httpProbes := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"top-level-dotted", "/v1/anexoc/parse", `{"xml":"<x/>","Zacarias.Quintela.19876543218":1}`},
+		{"nested-worker-dotted", "/v1/anexoc/build", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":501442600,"name":"Co","hadWorkers":true,"cae":"62010","trainings":[],"workers":[{"scheme":1,"niss":"11234567892","name":"A","situation":"01","Quintela.19876543218.x":1}]}`},
+		{"validate-worker-dotted", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":501442600,"name":"Co","hadWorkers":true,"cae":"62010","trainings":[],"workers":[{"scheme":1,"niss":"11234567892","name":"A","situation":"01","Zacarias.19876543218":1}]}`},
+		{"float-entity-overflow", "/v1/anexoc/validate", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":19876543218.0,"name":"Co","hadWorkers":false,"cae":"62010","trainings":[],"workers":[]}`},
+		{"exp-entity-overflow", "/v1/anexoc/build", `{"application":{"name":"x","version":"1","company":"501442600"},"year":2025,"entity":1e30,"name":"Co","hadWorkers":false,"cae":"62010","trainings":[],"workers":[]}`},
+		{"bad-json-syntax-byte", "/v1/anexoc/parse", `Zacarias`},
+	}
+	for _, tc := range httpProbes {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		s := string(raw)
+		for _, secret := range []string{"Zacarias", "Quintela", "19876543218", "AnexoCDTO", "1e30", "'Z'"} {
+			if strings.Contains(s, secret) {
+				t.Errorf("%s leaked %q in HTTP %d response: %s", tc.name, secret, resp.StatusCode, s)
+			}
+		}
+	}
+
+	// Same dotted-key probes over MCP + relay.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cTrans, sTrans := mcp.NewInMemoryTransports()
+	relayDone := make(chan error, 1)
+	go func() { relayDone <- relay(ctx, srv.URL+"/mcp", testToken, sTrans) }()
+	c := mcp.NewClient(&mcp.Implementation{Name: "r2-test", Version: "0"}, nil)
+	cs, err := c.Connect(ctx, cTrans, nil)
+	if err != nil {
+		t.Fatalf("connect relay: %v", err)
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "ru_parse_anexoc",
+		Arguments: map[string]any{"xml": "<x/>", "Zacarias.Quintela.19876543218": 1},
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("expected MCP error for dotted unknown prop, got err=%v res=%+v", err, res)
+	}
+	outText := res.Content[0].(*mcp.TextContent).Text
+	for _, secret := range []string{"Zacarias", "Quintela", "19876543218", `"location":"body"`} {
+		if strings.Contains(outText, secret) {
+			t.Errorf("MCP dotted unknown prop leaked %q: %s", secret, outText)
+		}
+	}
+	cs.Close()
+	cancel()
+	<-relayDone
+
+	// 2. Relay transparently reconnects if an upstream stateful MCP server expires the session.
+	s2, _ := newService(testToken, slog.New(slog.DiscardHandler))
+	shortMCP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s2.mcp }, &mcp.StreamableHTTPOptions{
+		MaxRequestBodyBytes: maxBody,
+		SessionTimeout:      150 * time.Millisecond,
+	})
+	expSrv := httptest.NewServer(s2.requireToken(shortMCP))
+	defer expSrv.Close()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cTrans2, sTrans2 := mcp.NewInMemoryTransports()
+	relayDone2 := make(chan error, 1)
+	go func() { relayDone2 <- relay(ctx2, expSrv.URL, testToken, sTrans2) }()
+	c2 := mcp.NewClient(&mcp.Implementation{Name: "r2-reconnect", Version: "0"}, nil)
+	cs2, err := c2.Connect(ctx2, cTrans2, nil)
+	if err != nil {
+		t.Fatalf("connect expiring relay: %v", err)
+	}
+	if r1, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r1.IsError {
+		t.Fatalf("initial call failed: err=%v res=%+v", err, r1)
+	}
+	// Let the 150ms upstream session expire completely.
+	time.Sleep(350 * time.Millisecond)
+	if r2, err := cs2.CallTool(ctx2, &mcp.CallToolParams{Name: "ru_list_codes"}); err != nil || r2.IsError {
+		t.Fatalf("post-expiry relay call did not recover: err=%v res=%+v", err, r2)
+	}
+	cs2.Close()
+	cancel2()
+	<-relayDone2
+
+	// 3. Token validation rejects repeating patterns and embedded control chars.
+	for _, weak := range []string{
+		strings.Repeat("abcdef", 4),
+		strings.Repeat("123456", 4),
+		"valid-token-0123456789\nabc",
+		"valid-token-0123456789\rabc",
+	} {
+		if err := validateToken(weak); err == nil {
+			t.Errorf("validateToken unexpectedly accepted %q", weak)
+		}
+	}
+
+	// 4. Summary distinctWorkers matches Check (no silent trimming of NISS).
+	a := validAnexoC().toRU()
+	a.Workers = append(a.Workers, ru.Worker{Scheme: "8", NISS: " " + a.Workers[0].NISS + " ", Name: "X", Situation: "08"})
+	sum := summarizeAnexoC(a)
+	if sum.DistinctWorkers != 2 {
+		t.Errorf("expected DistinctWorkers=2 matching Check's raw NISS keys, got %d", sum.DistinctWorkers)
 	}
 }

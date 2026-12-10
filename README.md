@@ -239,7 +239,8 @@ themselves:
 ## `rud` (HTTP API, OpenAPI, MCP and CLI)
 
 `rud` (`github.com/opengovpt/ru/rud`) wraps the library as a local HTTP API (OpenAPI 3.1 / 3.0.3,
-8 MiB request limit), an MCP server (`/mcp` with matching 8 MiB request limit, plus stdio `rud mcp`),
+8 MiB request limit), a stateless MCP server (`/mcp` with an 8 MiB request limit covering the
+JSON-RPC envelope, plus stdio `rud mcp`),
 and a terminal validator (`rud check`, exit codes `0` valid / `1` validation failed / `2` usage or
 I/O/parse error). Note that `rud/go.mod` uses a local `replace` against the library module, so run it
 from a clone of this repository; the interactive `/docs` viewer loads Stoplight Elements from

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -61,20 +62,54 @@ func checkMCPURL(raw string) error {
 }
 
 func relay(ctx context.Context, endpoint, token string, t mcp.Transport) error {
-	client := mcp.NewClient(&mcp.Implementation{Name: "rud-mcp", Version: version()}, nil)
-	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: endpoint,
-		HTTPClient: &http.Client{
-			Transport: bearerTransport{token: token},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
+	connect := func(cctx context.Context) (*mcp.ClientSession, error) {
+		client := mcp.NewClient(&mcp.Implementation{Name: "rud-mcp", Version: version()}, nil)
+		return client.Connect(cctx, &mcp.StreamableClientTransport{
+			Endpoint: endpoint,
+			HTTPClient: &http.Client{
+				Transport: bearerTransport{token: token},
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
 			},
-		},
-	}, nil)
+		}, nil)
+	}
+
+	var mu sync.Mutex
+	cs, err := connect(ctx)
 	if err != nil {
 		return err
 	}
-	defer cs.Close()
+	defer func() {
+		mu.Lock()
+		if cs != nil {
+			_ = cs.Close()
+		}
+		mu.Unlock()
+	}()
+
+	getSession := func() *mcp.ClientSession {
+		mu.Lock()
+		defer mu.Unlock()
+		return cs
+	}
+	reconnect := func(cctx context.Context, broken *mcp.ClientSession) (*mcp.ClientSession, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if cs != broken && cs != nil {
+			return cs, nil
+		}
+		if cs != nil {
+			_ = cs.Close()
+			cs = nil
+		}
+		next, err := connect(cctx)
+		if err != nil {
+			return nil, err
+		}
+		cs = next
+		return cs, nil
+	}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "rud", Version: version()},
 		&mcp.ServerOptions{Instructions: cs.InitializeResult().Instructions})
@@ -83,10 +118,30 @@ func relay(ctx context.Context, endpoint, token string, t mcp.Transport) error {
 			return err
 		}
 		server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return cs.CallTool(ctx, &mcp.CallToolParams{Name: req.Params.Name, Arguments: req.Params.Arguments})
+			cur := getSession()
+			res, err := cur.CallTool(ctx, &mcp.CallToolParams{Name: req.Params.Name, Arguments: req.Params.Arguments})
+			if err != nil && shouldReconnectRelay(err) {
+				next, rerr := reconnect(ctx, cur)
+				if rerr != nil {
+					return nil, err
+				}
+				return next.CallTool(ctx, &mcp.CallToolParams{Name: req.Params.Name, Arguments: req.Params.Arguments})
+			}
+			return res, err
 		})
 	}
 	return server.Run(ctx, t)
+}
+
+func shouldReconnectRelay(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, mcp.ErrConnectionClosed) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "session not found") || strings.Contains(s, "connection closed")
 }
 
 type bearerTransport struct{ token string }

@@ -38,26 +38,77 @@ Anexo C files contain workers' names and Segurança Social numbers (NISS): show 
 // maxBody bounds request bodies uniformly at 8 MiB across both HTTP and /mcp.
 const maxBody = 8 << 20
 
-// Never repeat caller values or unexpected property names in validation errors (may contain worker names or NISS).
+// Never repeat caller values, unexpected property names, or raw JSON decode errors
+// (may contain worker names or NISS).
 func init() {
 	huma.DefaultArrayNullable = false
 	newError := huma.NewError
 	huma.NewError = func(status int, msg string, errs ...error) huma.StatusError {
-		for _, e := range errs {
+		for i, e := range errs {
 			var d *huma.ErrorDetail
 			if errors.As(e, &d) {
 				d.Value = nil
 				if d.Message == "unexpected property" {
-					if idx := strings.LastIndexByte(d.Location, '.'); idx > 0 {
-						d.Location = d.Location[:idx]
-					} else {
-						d.Location = "body"
-					}
+					d.Location = sanitizeUnexpectedPropLocation(d.Location)
+				} else if isJSONDecodeError(d.Message) {
+					d.Message = "invalid JSON input"
 				}
+			} else if e != nil && isJSONDecodeError(e.Error()) {
+				errs[i] = &huma.ErrorDetail{Location: "body", Message: "invalid JSON input"}
 			}
+		}
+		if isJSONDecodeError(msg) {
+			msg = "invalid JSON input"
 		}
 		return newError(status, msg, errs...)
 	}
+}
+
+func isKnownContainerSeg(seg string) bool {
+	base := seg
+	if i := strings.IndexByte(seg, '['); i >= 0 {
+		if !strings.HasSuffix(seg, "]") || i+2 > len(seg)-1 {
+			return false
+		}
+		idx := seg[i+1 : len(seg)-1]
+		for j := 0; j < len(idx); j++ {
+			if idx[j] < '0' || idx[j] > '9' {
+				return false
+			}
+		}
+		base = seg[:i]
+	}
+	switch base {
+	case "body", "application", "trainings", "workers", "records":
+		return true
+	}
+	return false
+}
+
+// sanitizeUnexpectedPropLocation keeps only known schema container segments so dotted
+// attacker property keys (e.g. "Zacarias.Quintela.19876543218") are never echoed.
+func sanitizeUnexpectedPropLocation(loc string) string {
+	if loc == "" {
+		return ""
+	}
+	parts := strings.Split(loc, ".")
+	var safe []string
+	for _, p := range parts {
+		if !isKnownContainerSeg(p) {
+			break
+		}
+		safe = append(safe, p)
+	}
+	return strings.Join(safe, ".")
+}
+
+func isJSONDecodeError(s string) bool {
+	return strings.HasPrefix(s, "json:") ||
+		strings.Contains(s, "cannot unmarshal") ||
+		strings.Contains(s, "invalid character") ||
+		strings.Contains(s, "invalid escape") ||
+		strings.Contains(s, "unexpected end of JSON") ||
+		strings.Contains(s, "unexpected EOF")
 }
 
 type service struct {
@@ -90,9 +141,11 @@ func newService(token string, log *slog.Logger) (*service, http.Handler) {
 	s.api.UseMiddleware(s.authMiddleware)
 	s.registerRoutes()
 
+	// Stateless Streamable HTTP avoids session expiration on idle stdio relays (e.g. desktop AI clients)
+	// and avoids retaining idle session state in memory; all rud tools are pure request/response.
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
 		MaxRequestBodyBytes: maxBody,
-		SessionTimeout:      30 * time.Minute,
 	})
 	mux.Handle("/mcp", s.requireToken(mcpHandler))
 
